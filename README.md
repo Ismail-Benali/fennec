@@ -94,8 +94,12 @@ func main() |>
 
 ### Blocks
 
-A block opens with `|>` and closes with `<|`. The same markers open a function
-body, an `if` branch, a loop body and an `else` branch.
+A block opens with `{` and closes with `}`. The classic `|>` / `<|` markers are
+still accepted as a compatibility alias and can be mixed with braces. Blocks
+are used for function bodies, `if` / `else` branches, loops, `match` arms,
+`switch` cases and `unsafe` sections. Note: struct literals such as `Point{ x: 1,
+y: 2 }` keep their `{ field: value }` form, so a match subject that is a bare
+identifier (`match c { ... }`) is never confused with a struct literal.
 
 ### Variables
 

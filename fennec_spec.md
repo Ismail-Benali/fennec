@@ -65,8 +65,14 @@ expression spans lines.
 
 ## 2. Blocks
 
-A block begins with `|>` and ends with `<|`. Blocks are used for function
-bodies, `if` / `else` branches, and loop bodies. Blocks may be nested.
+A block begins with `{` and ends with `}`. The classic `|>` and `<|` tokens are
+kept as a compatibility alias; either delimiter may open or close any block.
+Blocks are used for function bodies, `if` / `else` branches, loop bodies,
+`match` arms, `switch` cases and `unsafe` sections. Blocks may be nested.
+
+A struct literal is only recognised when an identifier is immediately followed
+by `{` whose next two tokens are `IDENT ':'`; this keeps `match c {` and
+`while flag {` unambiguous.
 
 ## 3. Types
 

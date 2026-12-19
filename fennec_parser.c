@@ -41,6 +41,30 @@ static Token *expect(P *p, TokenType t, const char *what) {
     return advance(p);
 }
 
+/* Blocks accept both the classic `|> ... <|` delimiters and braces
+   `{ ... }`. The classic form stays as a compatibility alias. */
+static int is_block_open(P *p) {
+    return check(p, TK_BLOCK_OPEN) || check(p, TK_LBRACE);
+}
+
+static int is_block_close(P *p) {
+    return check(p, TK_BLOCK_CLOSE) || check(p, TK_RBRACE);
+}
+
+static Token *expect_block_open(P *p) {
+    if (!is_block_open(p))
+        fennec_error(cur(p)->line, cur(p)->col, p->file,
+                     "expected '|>' or '{' to open a block");
+    return advance(p);
+}
+
+static Token *expect_block_close(P *p) {
+    if (!is_block_close(p))
+        fennec_error(cur(p)->line, cur(p)->col, p->file,
+                     "expected '<|' or '}' to close a block");
+    return advance(p);
+}
+
 /* ------------------------------------------------------------------ */
 /* Node constructors                                                   */
 /* ------------------------------------------------------------------ */
@@ -283,7 +307,12 @@ static Expr *parse_primary(P *p) {
             expect(p, TK_RPAREN, "')'");
             return e;
         }
-        if (match(p, TK_LBRACE)) {
+        int is_struct_lit = 0;
+        if (check(p, TK_LBRACE) && p->i + 2 < p->count &&
+            p->toks[p->i + 1].type == TK_IDENT &&
+            p->toks[p->i + 2].type == TK_COLON)
+            is_struct_lit = 1;
+        if (is_struct_lit && match(p, TK_LBRACE)) {
             Expr *e = new_expr(EX_STRUCT_LIT, t->line);
             e->u.slit.name = t->text;
             while (!check(p, TK_RBRACE)) {
@@ -498,10 +527,10 @@ static void parse_result_pattern(P *p, int *kind, char **bind) {
 static Stmt *parse_match(P *p, Token *match_tok) {
     Stmt *s = new_stmt(ST_MATCH, match_tok->line);
     s->u.match.subject = parse_expr(p);
-    expect(p, TK_BLOCK_OPEN, "'|>'");
+    expect_block_open(p);
 
     int cap = 0;
-    while (!check(p, TK_BLOCK_CLOSE) && !check(p, TK_EOF)) {
+    while (!is_block_close(p) && !check(p, TK_EOF)) {
         if (s->u.match.narms == cap) {
             cap = cap ? cap * 2 : 4;
             s->u.match.arms = (MatchArm *)xrealloc(
@@ -546,26 +575,26 @@ static Stmt *parse_match(P *p, Token *match_tok) {
 
         expect(p, TK_FATARROW, "'=>'");
 
-        if (check(p, TK_BLOCK_OPEN)) {
+        if (is_block_open(p)) {
             advance(p);
             arm->body = parse_block(p, &arm->nbody);
-            expect(p, TK_BLOCK_CLOSE, "'<|'");
+            expect_block_close(p);
         } else {
             push_stmt(&arm->body, &arm->nbody, parse_statement(p));
         }
         s->u.match.narms++;
         match(p, TK_SEMI);
     }
-    expect(p, TK_BLOCK_CLOSE, "'<|'");
+    expect_block_close(p);
     return s;
 }
 
 static Stmt *parse_switch(P *p, Token *tok) {
     Stmt *s = new_stmt(ST_SWITCH, tok->line);
     s->u.sw.cond = parse_expr(p);
-    expect(p, TK_BLOCK_OPEN, "'|>'");
+    expect_block_open(p);
     int cap = 0;
-    while (!check(p, TK_BLOCK_CLOSE) && !check(p, TK_EOF)) {
+    while (!is_block_close(p) && !check(p, TK_EOF)) {
         if (s->u.sw.ncases == cap) {
             cap = cap ? cap * 2 : 4;
             s->u.sw.cases = (SwitchCase *)xrealloc(
@@ -582,13 +611,13 @@ static Stmt *parse_switch(P *p, Token *tok) {
             fennec_error(cur(p)->line, cur(p)->col, p->file,
                          "expected 'case' or 'else' in switch");
         }
-        expect(p, TK_BLOCK_OPEN, "'|>'");
+        expect_block_open(p);
         sc->body = parse_block(p, &sc->nbody);
-        expect(p, TK_BLOCK_CLOSE, "'<|'");
+        expect_block_close(p);
         s->u.sw.ncases++;
         match(p, TK_SEMI);
     }
-    expect(p, TK_BLOCK_CLOSE, "'<|'");
+    expect_block_close(p);
     return s;
 }
 
@@ -624,9 +653,9 @@ static Stmt *parse_statement(P *p) {
         } else {
             s->u.wh.cond = parse_expr(p);
         }
-        expect(p, TK_BLOCK_OPEN, "'|>'");
+        expect_block_open(p);
         s->u.wh.body = parse_block(p, &s->u.wh.n);
-        expect(p, TK_BLOCK_CLOSE, "'<|'");
+        expect_block_close(p);
     } else if (match(p, TK_FOR)) {
         s = new_stmt(ST_FOR, t->line);
         s->u.fr.var = expect(p, TK_IDENT, "a loop variable")->text;
@@ -639,21 +668,21 @@ static Stmt *parse_statement(P *p) {
         } else {
             s->u.fr.coll = first;
         }
-        expect(p, TK_BLOCK_OPEN, "'|>'");
+        expect_block_open(p);
         s->u.fr.body = parse_block(p, &s->u.fr.n);
-        expect(p, TK_BLOCK_CLOSE, "'<|'");
+        expect_block_close(p);
     } else if (match(p, TK_RETURN)) {
         s = new_stmt(ST_RETURN, t->line);
-        if (!check(p, TK_SEMI) && !check(p, TK_BLOCK_CLOSE))
+        if (!check(p, TK_SEMI) && !is_block_close(p))
             s->u.ret = parse_expr(p);
     } else if (match(p, TK_DEFER)) {
         s = new_stmt(ST_DEFER, t->line);
         s->u.deferred = parse_statement(p);
     } else if (match(p, TK_UNSAFE)) {
         s = new_stmt(ST_UNSAFE, t->line);
-        expect(p, TK_BLOCK_OPEN, "'|>'");
+        expect_block_open(p);
         s->u.unsafe_blk.body = parse_block(p, &s->u.unsafe_blk.n);
-        expect(p, TK_BLOCK_CLOSE, "'<|'");
+        expect_block_close(p);
     } else if (match(p, TK_MATCH)) {
         s = parse_match(p, t);
     } else if (match(p, TK_SWITCH)) {
@@ -681,9 +710,9 @@ static Stmt *parse_if(P *p, Token *if_tok) {
     } else {
         s->u.iff.cond = parse_expr(p);
     }
-    expect(p, TK_BLOCK_OPEN, "'|>'");
+    expect_block_open(p);
     s->u.iff.then_body = parse_block(p, &s->u.iff.then_n);
-    expect(p, TK_BLOCK_CLOSE, "'<|'");
+    expect_block_close(p);
 
     if (match(p, TK_ELSE)) {
         if (check(p, TK_IF)) {
@@ -691,9 +720,9 @@ static Stmt *parse_if(P *p, Token *if_tok) {
             Stmt *nested = parse_if(p, nested_tok);
             push_stmt(&s->u.iff.else_body, &s->u.iff.else_n, nested);
         } else {
-            expect(p, TK_BLOCK_OPEN, "'|>'");
+            expect_block_open(p);
             s->u.iff.else_body = parse_block(p, &s->u.iff.else_n);
-            expect(p, TK_BLOCK_CLOSE, "'<|'");
+            expect_block_close(p);
         }
     }
     return s;
@@ -702,7 +731,7 @@ static Stmt *parse_if(P *p, Token *if_tok) {
 static Stmt **parse_block(P *p, int *out_n) {
     Stmt **body = NULL;
     int n = 0;
-    while (!check(p, TK_BLOCK_CLOSE) && !check(p, TK_EOF))
+    while (!is_block_close(p) && !check(p, TK_EOF))
         push_stmt(&body, &n, parse_statement(p));
     *out_n = n;
     return body;
@@ -784,9 +813,9 @@ static Function *parse_func(P *p, int is_extern) {
         return f;
     }
 
-    expect(p, TK_BLOCK_OPEN, "'|>'");
+    expect_block_open(p);
     f->body = parse_block(p, &f->nbody);
-    expect(p, TK_BLOCK_CLOSE, "'<|'");
+    expect_block_close(p);
     return f;
 }
 
@@ -797,8 +826,8 @@ static StructDef *parse_struct(P *p) {
     d->line = st->line;
     if (match(p, TK_PACKED)) d->is_packed = 1;
     d->name = expect(p, TK_IDENT, "a struct name")->text;
-    expect(p, TK_BLOCK_OPEN, "'|>'");
-    while (!check(p, TK_BLOCK_CLOSE) && !check(p, TK_EOF)) {
+    expect_block_open(p);
+    while (!is_block_close(p) && !check(p, TK_EOF)) {
         Param fld;
         memset(&fld, 0, sizeof(fld));
         fld.line = cur(p)->line;
@@ -811,7 +840,7 @@ static StructDef *parse_struct(P *p) {
         match(p, TK_COMMA);
         match(p, TK_SEMI);
     }
-    expect(p, TK_BLOCK_CLOSE, "'<|'");
+    expect_block_close(p);
     return d;
 }
 
@@ -821,8 +850,8 @@ static EnumDef *parse_enum(P *p) {
     memset(d, 0, sizeof(*d));
     d->line = et->line;
     d->name = expect(p, TK_IDENT, "an enum name")->text;
-    expect(p, TK_BLOCK_OPEN, "'|>'");
-    while (!check(p, TK_BLOCK_CLOSE) && !check(p, TK_EOF)) {
+    expect_block_open(p);
+    while (!is_block_close(p) && !check(p, TK_EOF)) {
         Token *it = expect(p, TK_IDENT, "an enum item");
         d->items = (char **)xrealloc(d->items,
                                      sizeof(char *) * (size_t)(d->nitems + 1));
@@ -830,7 +859,7 @@ static EnumDef *parse_enum(P *p) {
         match(p, TK_COMMA);
         match(p, TK_SEMI);
     }
-    expect(p, TK_BLOCK_CLOSE, "'<|'");
+    expect_block_close(p);
     return d;
 }
 
