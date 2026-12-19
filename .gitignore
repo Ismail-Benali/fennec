@@ -1,0 +1,18 @@
+# Build artifacts
+*.exe
+*.o
+*.obj
+*.out
+a.out
+
+# C generated from Fennec sources
+/test.c
+/examples/*.c
+/examples/*.exe
+/output.c
+
+# Test build output
+/tests/build/
+
+# Local build output
+/build/

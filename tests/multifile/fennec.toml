@@ -1,0 +1,2 @@
+sources = ["utils.fnc", "app.fnc"]
+output = "app.c"

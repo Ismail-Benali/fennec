@@ -1,0 +1,4 @@
+func main() |>
+    let x: i32 = 1
+    let y: i32 = x(2)
+<|
