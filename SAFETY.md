@@ -1,0 +1,365 @@
+# Fennec Safety and Audit Guide
+
+This document states what the Fennec compiler and generated runtime guarantee,
+where the trust boundaries are, and how to audit emitted C. It describes Core
+Fennec 1.0 as implemented in this repository.
+
+## 1. Scope and trust model
+
+Fennec compiles a small statically typed language to readable C. It is meant
+for C and embedded components where explicit checks, explicit `unsafe` blocks
+and auditable output are more useful than a large trusted runtime.
+
+The following are trusted by the safety argument:
+
+- the Fennec compiler and its C output (not formally verified; review it like
+  any other compiler);
+- the C compiler and toolchain (GCC or Clang; generated code uses GNU
+  extensions such as statement expressions, `__typeof__`, overflow builtins,
+  attributes and `#line`);
+- startup code, linker scripts and support code from the target or host;
+- every `extern` declaration and its C implementation;
+- code inside `unsafe` blocks, including raw atomics and `asm`;
+- target/toolchain support for `section`/`interrupt` attributes and atomic
+  instructions or `libatomic`;
+- C callers of a generated library and their ABI assumptions;
+- standard-library modules that use `extern "C"` allocation (`lib/str.fnc`,
+  `lib/map.fnc`, `lib/vec.fnc`, `lib/string.fnc`, `lib/path.fnc`, `lib/io.fnc`)
+  and any user-supplied allocator, output sink or panic hook.
+
+If any of these are wrong or hostile, the guarantees in section 2 do not
+apply. Fennec is not a sandbox, not a capability system, not a verified
+compiler, and not a replacement for process isolation on untrusted code.
+
+## 2. Guarantees in safe Fennec
+
+For Fennec source that uses no `unsafe`, no `extern` declarations, no `asm`
+and no modules built on them:
+
+- Types are checked statically. Fixed-width integers, floats, booleans,
+  strings, arrays, slices, structs, enums, `Result`, function pointers and
+  C-compatible structs are checked before code generation. Pointer casts,
+  integer-to-pointer casts and pointer-to-string casts are rejected outside
+  `unsafe`.
+- Array, slice and string indexing and slicing are checked against the
+  runtime length (`[0, len)`). Slices carry pointer plus length.
+- Integer division and `%` by zero, `MIN / -1` and `MIN % -1` are checked.
+- Signed integer overflow in `+`, `-`, `*` and unary `-` is checked using the
+  compiler's overflow builtins. Unsigned arithmetic wraps as in C.
+- Shift counts that are negative or at least the operand width are checked.
+- Null pointer dereferences and null string indexing that reach generated
+  runtime helpers are checked. Safe access to a struct field through `ptr<T>`
+  is null-checked.
+- Compiler-managed strings and temporary values use an arena. An `arena`
+  block releases every allocation made inside it when the block exits,
+  including on early `return`; unblocked arena allocations are released at
+  exit in hosted executables. There is no manual free for arena strings, so
+  the compiler's own string helpers do not create double frees. Retaining a
+  slice, pointer or string past its arena block is a use-after-free, just as
+  with any scoped allocator; the compiler does not insert lifetime checks for
+  pointers obtained through `unsafe`.
+- Failures are explicit: `Result` values carry `Ok`/`Err`, and failed runtime
+  checks call a panic path instead of continuing with an invalid value.
+- A program that does not use a runtime feature does not get that helper in
+  minimal/freestanding/kernel/library output. Output is plain C with `#line`
+  mapping back to source, with no hidden threads, timers or background work.
+
+The guarantees do not cover GCC/Clang atomic semantics, inline asm correctness
+or linker placement: those are target/toolchain contracts. Atomics and `asm`
+require `unsafe` precisely because the compiler cannot validate their pointer
+arguments, memory ordering assumptions, constraints or operand clobbers.
+
+These guarantees are about memory and arithmetic safety in the Fennec subset.
+They are not a proof of functional correctness, termination, timing behaviour,
+or absence of compiler bugs.
+
+## 3. Runtime checks and failure behaviour
+
+A failed check enters the generated panic path:
+
+- In a normal hosted executable the full runtime prints
+  `fennec: <message> at line <N>` to stderr and exits with status 1, or calls
+  the installed panic hook first and then exits with status 1.
+- In minimal freestanding or library output, the panic path calls the hook if
+  one is installed (`fennec_set_panic_hook`) and then halts in an infinite
+  loop. Without a hook it halts silently, because stdio is not linked. A panic
+  hook must not return if the caller needs orderly termination.
+- In a `--kernel` library, runtime checks call the weak
+  `fennec_kernel_panic(const char *msg, int32_t line)` hook declared in the
+  public header. The default implementation halts in a loop; a target host may
+  override it with a strong definition. There is no hook setter, no runtime
+  lifecycle wrapper and no libc output in kernel output.
+- Panics are fail-stop. Deferred statements (`defer`) do not run when a
+  runtime check fails. In a hosted executable, `exit(1)` runs C `atexit`
+  handlers, including the full runtime's arena release; in the freestanding,
+  library and kernel halt paths no cleanup runs, so the target must be reset
+  externally. `arena` block cleanup runs on normal scope exit and early
+  `return`, not after a panic.
+
+The following are deliberately not checked by the compiler and follow C or
+platform behaviour:
+
+- pointer arithmetic, pointer validity, alignment, aliasing and lifetime;
+- slices, pointers or function pointers that outlive their backing storage;
+- numeric casts (they truncate, wrap or change signedness as in C);
+- out-of-range or NaN float-to-integer conversions, and floating-point
+  arithmetic, division by zero, infinities and NaNs (C semantics);
+- validity of a function pointer or callback obtained through `extern` or
+  `unsafe`;
+- memory allocation sizes overflowing an allocator's own arithmetic;
+- dynamic `printf` format strings. Literal formats are checked at compile
+  time, but a non-literal format passed to `printf` is not validated. Never
+  pass an untrusted string as a format; use `"%s"` and pass the string as an
+  argument. Hosted executables use the C library `printf`; minimal builds use
+  the small generated formatter.
+
+## 4. `unsafe` blocks
+
+`unsafe |> ... <|` is the audit boundary for raw operations. It is required
+for: address-of `&`, dereference `*`, indexing a `ptr<T>`, pointer arithmetic,
+assigning through a pointer, casts involving pointers, `as string` from a
+pointer, `asm(...)` and all `atomic_*` operations. `null` produces the null
+pointer and is only meaningful with a pointer type.
+
+Atomic operations (`atomic_load`, `atomic_store`, `atomic_xchg`,
+`atomic_add`, `atomic_sub`, `atomic_or`, `atomic_and`, `atomic_xor`,
+`atomic_cas`, `atomic_fence`) emit GCC/Clang `__atomic_*` builtins with
+`__ATOMIC_SEQ_CST`. `atomic_cas` returns the observed value (old value on
+success, current value on failure). The compiler checks pointer and operand
+types but does not verify alignment, object lifetime, ABI compatibility with
+the target atomic implementation, or that a lock-free algorithm is correct.
+On targets without native atomics the toolchain may emit calls into
+`libatomic`; kernel and bare-metal builds must provide or avoid those symbols.
+
+`asm` accepts one of these forms:
+
+- `asm(template)` - volatile GNU asm, no operands;
+- `asm(template, clobbers)` - volatile asm with comma-separated clobbers;
+- `asm(template, out_constraint, out_ptr, in_constraint, in_value [, clobbers])`
+  - one output `%0` and one input `%1`.
+
+The template, constraints and clobber list must be string literals; the output
+pointer must be non-void and the input must have the pointer's element type.
+Output constraints must start with `=` or `+`. The compiler does not parse or
+validate target constraint letters, clobber names, template operand syntax or
+memory effects, and it does not add missing clobbers. Review every `asm` call
+against the target compiler manual (for example the GCC extended-asm operand
+and clobber rules).
+
+`unsafe` does not disable the normal checks on Fennec operations; it permits
+the raw operations above. Once a raw pointer is used, the programmer is
+responsible for:
+
+- proving the pointer is non-null and points to a live, correctly aligned
+  object of the right type;
+- keeping lengths in bounds before slicing or indexing raw memory;
+- keeping the backing storage alive for the whole raw access;
+- respecting aliasing, volatile and packed-layout rules;
+- keeping assembly constraints and clobbers correct.
+
+Generated C does not add a comment marker around an `unsafe` block; it lowers
+to a plain C block. Audit `unsafe` in the Fennec source, and use the `#line`
+directives in the generated C to map suspicious C to its source statement.
+Keep `unsafe` blocks small, wrap them in safe functions, and document each
+precondition.
+
+## 5. `extern "C"` and the C library boundary
+
+Calls to `extern` functions are allowed from otherwise safe Fennec; declaring
+an `extern` function is itself the trust boundary. The compiler checks the
+Fennec-side types and emits a prototype, but it cannot check the C
+implementation. A mismatched prototype, ABI, calling convention or variadic
+argument list is undefined behaviour.
+
+`extern` code can write through pointers, return invalid strings, invalidate
+slices or call back with unexpected values. Null checks on pointer results
+still work, but they cannot validate arbitrary C memory. Treat every `extern`
+declaration as reviewed third-party code.
+
+At the generated library boundary (`fennec lib`):
+
+- the public header exposes `F_slice` as pointer plus length, `Result` structs
+  and `F_<Struct>` layouts; the C caller must use the same header, compiler,
+  architecture and ABI flags;
+- the C caller must pass a `data` pointer that is valid for `len` bytes (or a
+  null pointer only with `len == 0`) and must keep buffers alive for the call;
+  Fennec bounds checks validate against `len`, not against the caller's real
+  allocation size;
+- strings passed from C must be valid NUL-terminated strings for the call, and
+  returned pointers/slices must be used within their lifetime;
+- `F_` structs, `enum` constants, function-pointer typedefs and `Result`
+  layouts are ABI contracts, not validated at run time;
+- the generated header declares `fennec_runtime_init()`,
+  `fennec_runtime_cleanup()` and `fennec_set_panic_hook()` for normal library
+  builds. A host using allocation helpers should call `fennec_runtime_init()`
+  once and `fennec_runtime_cleanup()` at shutdown; otherwise arena allocations
+  live until the process exits. A `--kernel` library instead declares only the
+  intended `fn_*` functions and the weak `fennec_kernel_panic` hook; it has no
+  runtime lifecycle or hook setter.
+- `section` and `interrupt` attributes are emitted to the C toolchain; the
+  generated header declares normal `fn_*` prototypes. The host/linker is
+  responsible for matching the target ABI, vector table and interrupt calling
+  convention. `interrupt` expands to `__attribute__((interrupt))` on ARM and
+  RISC-V and to nothing on hosted x86.
+
+Standard-library modules built on `extern "C"` have their own lifecycle:
+`lib/str.fnc` `Buffer`, `lib/string.fnc` `String`, `lib/vec.fnc` `I64Vec` and
+`lib/map.fnc` `Map` use `malloc`/`realloc`/`free` or store keys by reference,
+so their memory must be freed manually and not used after free; map keys must
+outlive the map. `lib/path.fnc` and `lib/io.fnc` build on those modules and
+the file helpers. These modules are part of the trusted code base when used,
+and they are not suitable for the kernel profile. `lib/ring.fnc` is a
+fixed-capacity allocation-free ring buffer and can be used in freestanding or
+kernel code.
+
+## 6. Minimal, freestanding and library output
+
+Minimal runtime selection applies to `--freestanding` builds and all
+`fennec lib` builds. Only the includes, type definitions and helpers actually
+referenced by the component are emitted. Allocation-free components such as
+`lib/modbus.fncx` and `lib/ota.fncx` include only `<stdint.h>`, `<stdbool.h>`
+and `<stddef.h>`, contain no entry point, and use no libc allocation, stdio,
+file or formatting helpers. `tests/minimal/` builds those components with
+`--freestanding`, rejects forbidden tokens in the generated C, compiles it
+with `-ffreestanding -Wall -Wextra`, and runs C hosts against the archives.
+
+In freestanding output the runtime is deliberately self-contained:
+
+- file helpers are stubs: reads return empty results and writes/exists/append
+  return `false`; they do not call the host OS;
+- `rand()` is a deterministic local LCG seeded with 1;
+- `arg_count()` is 0 and `arg(i)` returns an empty string; freestanding entry
+  passes no process arguments;
+- allocation needs an allocator supplied with `set_allocator`; without one a
+  runtime check panics with `no allocator`. Allocating freestanding builds
+  therefore have no hidden libc fallback;
+- output goes through the callback installed with `set_output` using the small
+  generated formatter; if no sink is installed, output is discarded.
+
+Non-freestanding library builds may use libc fallbacks for features the
+component actually references (for example `malloc` for allocation helpers or
+stdio for file helpers), but never pull in a feature that is unused.
+Non-freestanding executable programs use the full runtime with libc stdio,
+files, `malloc` and `printf`; in that mode `set_output` is a no-op and output
+goes to stdout.
+
+### 6.1 Kernel profile (`--kernel`)
+
+`fennec lib component.fncx -o libfoo.a --kernel` implies `--freestanding` and
+adds a library-only, no-services policy checked in semantic analysis and
+codegen:
+
+- `main` is rejected and no entry point (`main`, `_start`, `__fennec_entry`,
+  `__fennec_user_main`) is emitted;
+- `print`, `printf`, `arg`/`arg_count`, `rand`, `set_allocator`,
+  `set_panic_hook`, `set_output`, file helpers, allocating string/hex/base64
+  helpers, `string +` and math/libm helpers are rejected;
+- generated C includes only `<stdint.h>`, `<stdbool.h>`, `<stddef.h>` and
+  explicitly imported C headers; no libc allocation, stdio, formatting, file
+  or string runtime is emitted;
+- runtime checks call the weak `fennec_kernel_panic` hook; the default body
+  loops forever. A strong definition in the host or target support replaces
+  it. The header does not declare `fennec_runtime_init`,
+  `fennec_runtime_cleanup` or `fennec_set_panic_hook`.
+
+Atomics, `asm`, `volatile`, `arena` scopes, `section`/`interrupt` attributes
+and allocation-free standard modules such as `lib/ring.fnc` remain available.
+The kernel profile does not prove that every emitted atomic or `asm` operation
+is legal on the target; verify the generated C and link map. `tests/kernel/`
+checks Modbus, OTA and atomics kernel libraries with C hosts and forbidden-token
+checks; `tests/kernel_negative/` checks the rejection list.
+
+Checking the libc claim means checking the generated C and the link map, not
+just the Fennec source. `extern` declarations, imported C headers and linked
+host libraries can always add dependencies.
+
+## 7. Concurrency and reentrancy
+
+The generated runtime is single-threaded. The arena list, allocator hooks,
+panic hook, output callback, argument table and file helpers are process-global
+mutable state with no locks. Calling generated functions concurrently from
+multiple threads, from signal handlers, or reentrantly from a hook is a data
+race unless the host adds its own synchronization and follows the hook
+contracts. `set_panic_hook`, `set_allocator` and `set_output` are trusted
+callbacks; they must not allocate through the same Fennec runtime while the
+runtime is already inside a failing check.
+
+The `atomic_*` builtins provide sequentially consistent operations on the
+addressed scalar/pointer, but they do not make the rest of the runtime or
+surrounding ordinary fields thread-safe. If an interrupt handler and main code
+share data, declare shared fields `volatile` where the target requires it and
+use atomics or target-specific masking for synchronization. `interrupt` only
+requests the compiler attribute; it does not save/restore application state,
+mask interrupts, choose a stack, or validate vector-table wiring. `section`
+placement and interaction with linker scripts is likewise a host/linker
+contract.
+
+## 8. Audit procedure
+
+1. Review Fennec source for `unsafe`, `extern`, `asm`, `atomic_*`,
+   `packed`/`volatile` types, `arena` blocks, `section`/`interrupt` attributes
+   and imports of modules that use them (`lib/str.fnc`, `lib/map.fnc`, ...).
+   Document every boundary and its preconditions.
+2. Review all dynamic `printf`/`print` format strings. Prefer literals; never
+   use untrusted input as a format.
+3. Generate the C and header with `fennec lib component.fnc -o build/lib.a`
+   (add `--freestanding` for bare-metal use or `--kernel` for the no-services
+   kernel profile) and keep the generated `.c` as an audit artifact. Compile
+   it with warnings enabled, for example:
+   `gcc -std=c11 -O2 -Wall -Wextra -ffreestanding -c build/lib.c -o build/lib.o`.
+   Use `fennec check file.fnc` for a fast parse/type-check pass before codegen.
+4. Inspect the generated source. For an allocation-free freestanding or kernel
+   component, check that it has `#include` lines only for `<stdint.h>`,
+   `<stdbool.h>` and `<stddef.h>` (plus intentional imported headers), and
+   contains none of `__fennec_alloc`, `__fennec_printf`, `__fennec_b64`,
+   `malloc(`, `fopen(`, `__fennec_entry`, `__fennec_user_main` or (for kernel
+   output) `fennec_runtime_init`/`fennec_runtime_cleanup`. If a component uses
+   a feature, account for its helper and include explicitly.
+5. Inspect the public header and export symbols (`nm`/`objdump`) for the
+   intended `fn_*` functions plus the runtime hooks; check that no `main`,
+   `_start` or `__fennec_entry` is exported by a library. For `--kernel`, also
+   check that only the weak `fennec_kernel_panic` hook is exported and that no
+   hook setter or runtime lifecycle symbol is declared. Review `atomic_*` and
+   `asm` call sites against the target's compiler manual, ABI and required
+   `libatomic`/support routines; review `section`/`interrupt` placement against
+   the linker script and vector table.
+6. Build the C host or bare-metal image with the same ABI and flags, and run
+   sanitizers where the target supports them (ASan/UBSan on hosted builds).
+   Run the deterministic fuzz/tests (`tests/modbus`, `tests/ota`,
+   `tests/minimal`, `tests/kernel`, `tests/kernel_negative`) and add tests for
+   every new parser or boundary.
+7. For bare-metal builds, verify `-nostdlib` and the link map: unresolved
+   symbols should be only intended `extern` functions, target support and
+   compiler runtime (`libgcc`). Check stack usage, interrupt safety and that
+   the panic halt path is acceptable for the product.
+8. Re-run `fennec test` (`tests/run.ps1` and `tests/negative.ps1`) after
+   changing the compiler, runtime, a component or a C boundary.
+
+## 9. Known limitations summary
+
+- No borrow checker or lifetime analysis: slices, pointers and function
+  pointers can outlive storage, including storage released when an `arena`
+  block exits when obtained through `unsafe`/`extern` or retained past scope.
+- Manual standard-library resources (`Buffer`, `String`, `I64Vec`, `Map`) are
+  not arena-managed; `lib/ring.fnc` is fixed-capacity and allocation-free.
+- Only the checks listed in section 3 are inserted; C undefined behaviour
+  remains reachable through unchecked operations and raw memory.
+- Failures are fail-stop, not recoverable exceptions; defers and arena
+  cleanup do not run after a panic; `noreturn` functions must not return.
+- The compiler and generated code rely on GCC/Clang extensions and the
+  platform C ABI (`__atomic_*`, extended asm, attributes, statement
+  expressions, overflow builtins); there is no MSVC backend, formal proof or
+  verified compiler.
+- `asm` currently supports one output and one input operand pair; constraints
+  and clobber names are opaque strings not validated by Fennec. Atomic
+  operations require target/compiler support, and the `riscv32` target is
+  compiled with `-march=rv32i` (no A extension) by default.
+- `section`/`interrupt` attributes are passed to the C compiler; interrupt ABI,
+  vector tables and linker placement are not validated by Fennec.
+- No thread safety, signal safety or sandboxing is provided beyond the
+  sequential-consistency guarantee of individual `atomic_*` operations.
+- Dynamic format strings, file system access and `extern` calls are ambient
+  authority and must be reviewed by the application.
+- The kernel profile is a build-time feature restriction, not a formal
+  guarantee that generated C is freestanding-correct on every toolchain;
+  inspect the emitted C, includes, symbols and link map.

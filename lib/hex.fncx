@@ -1,0 +1,32 @@
+// lib/hex.fncx - module-only hex helpers.
+// A .fncx file is imported like a .fnc module but must not define main.
+
+func hex_nibble(u8 c) -> i64 {
+    if c >= 48 as u8 && c <= 57 as u8 { return (c as i64) - 48 }
+    if c >= 97 as u8 && c <= 102 as u8 { return (c as i64) - 87 }
+    if c >= 65 as u8 && c <= 70 as u8 { return (c as i64) - 55 }
+    return -1
+}
+
+func hex_digit(i64 v) -> string {
+    let n: i64 = v & 15
+    if n < 10 { return chr(48 + n) }
+    return chr(87 + n)
+}
+
+func hex_byte(u8 b) -> string {
+    return hex_digit((b as i64) >> 4) + hex_digit(b as i64)
+}
+
+func hex_value(string s) -> i64 {
+    let v: i64 = 0
+    let i: i64 = 0
+    let n: i64 = len(s)
+    while i < n {
+        let d: i64 = hex_nibble(s[i])
+        if d < 0 { return -1 }
+        v = v * 16 + d
+        i = i + 1
+    }
+    return v
+}

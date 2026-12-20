@@ -1,0 +1,4 @@
+func emit() |>
+    print("hi")
+<|
+

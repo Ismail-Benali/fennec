@@ -146,6 +146,7 @@ typedef struct {
     int loop_depth;
     int switch_depth;
     int unsafe_depth;
+    int kernel_mode;
 } Ctx;
 
 /* ------------------------------------------------------------------ */
@@ -307,8 +308,7 @@ static int is_condition(Type *t) {
     return t && (t->kind == TY_INT || t->kind == TY_FLOAT || t->kind == TY_BOOL);
 }
 
-static int int_fits_literal(long v, Type *to) {
-    long long val = (long long)v;
+static int int_fits_literal(long long val, Type *to) {
     if (to->is_signed) {
         if (to->bits >= 64) return 1;
         long long hi = (1LL << (to->bits - 1)) - 1;
@@ -446,6 +446,11 @@ static Type *check_array_literal(Ctx *c, Expr *e) {
 static void check_format_args(Ctx *c, Expr **args, int n, int line,
                             const char *what);
 
+static void kernel_forbid(Ctx *c, int line, const char *what, const char *why) {
+    fennec_error(line, 1, c->file,
+                 "'%s' is not available in the kernel profile (%s)", what, why);
+}
+
 static Type *check_call(Ctx *c, Expr *e) {
     const char *name = e->u.call.name;
     int n = e->u.call.nargs;
@@ -454,6 +459,36 @@ static Type *check_call(Ctx *c, Expr *e) {
         fennec_error(e->line, 1, c->file,
                      "%s(...) needs a Result context (annotate the variable or "
                      "return type)", name);
+
+    if (c->kernel_mode) {
+        if (!strcmp(name, "printf"))
+            kernel_forbid(c, e->line, "printf()",
+                          "use an extern kernel logging function");
+        if (!strcmp(name, "set_allocator"))
+            kernel_forbid(c, e->line, "set_allocator()", "no dynamic allocation");
+        if (!strcmp(name, "set_panic_hook"))
+            kernel_forbid(c, e->line, "set_panic_hook()",
+                          "override the weak fennec_kernel_panic hook instead");
+        if (!strcmp(name, "set_output"))
+            kernel_forbid(c, e->line, "set_output()",
+                          "no runtime output; use extern kernel logging");
+        if (!strcmp(name, "arg") || !strcmp(name, "arg_count"))
+            kernel_forbid(c, e->line, name, "program arguments are unavailable");
+        if (!strcmp(name, "rand"))
+            kernel_forbid(c, e->line, "rand()", "no runtime randomness");
+        static const char *kernel_alloc_helpers[] = {
+            "chr", "hex", "unhex", "b64", "unb64", NULL };
+        for (int i = 0; kernel_alloc_helpers[i]; i++)
+            if (!strcmp(name, kernel_alloc_helpers[i]))
+                kernel_forbid(c, e->line, name,
+                              "allocating helper requires the runtime arena");
+        static const char *kernel_file_helpers[] = {
+            "read_file", "write_file", "file_exists", "append_file",
+            "read_bytes", "write_bytes", NULL };
+        for (int i = 0; kernel_file_helpers[i]; i++)
+            if (!strcmp(name, kernel_file_helpers[i]))
+                kernel_forbid(c, e->line, name, "file I/O is disabled");
+    }
 
     Function *f = find_func(c, name);
     if (f) {
@@ -528,16 +563,75 @@ static Type *check_call(Ctx *c, Expr *e) {
         e->vtype = type_void();
         return e->vtype;
     }
+    if (!strcmp(name, "atomic_load") || !strcmp(name, "atomic_store") ||
+        !strcmp(name, "atomic_xchg") || !strcmp(name, "atomic_add") ||
+        !strcmp(name, "atomic_sub") || !strcmp(name, "atomic_or") ||
+        !strcmp(name, "atomic_and") || !strcmp(name, "atomic_xor") ||
+        !strcmp(name, "atomic_cas") || !strcmp(name, "atomic_fence")) {
+        if (c->unsafe_depth == 0)
+            fennec_error(e->line, 1, c->file,
+                         "'%s' is a raw operation; put it in an 'unsafe' block", name);
+        if (!strcmp(name, "atomic_fence")) {
+            if (n != 0)
+                fennec_error(e->line, 1, c->file, "atomic_fence() takes no arguments");
+            e->vtype = type_void();
+            return e->vtype;
+        }
+        int is_cas = !strcmp(name, "atomic_cas");
+        int is_store = !strcmp(name, "atomic_store");
+        int expects = is_cas ? 3 : (is_store || strcmp(name, "atomic_load") != 0 ? 2 : 1);
+        if (n != expects)
+            fennec_error(e->line, 1, c->file, "%s() takes %d argument(s)", name, expects);
+        Type *pt = check_expr(c, e->u.call.args[0]);
+        if (pt->kind != TY_PTR || !pt->elem)
+            fennec_error(e->line, 1, c->file, "%s() expects a pointer as its first argument", name);
+        Type *et = pt->elem;
+        int atomic_ok = (et->kind == TY_INT && (et->bits == 8 || et->bits == 16 ||
+                                                et->bits == 32 || et->bits == 64)) ||
+                        et->kind == TY_BOOL || et->kind == TY_PTR;
+        if (!atomic_ok)
+            fennec_error(e->line, 1, c->file,
+                         "%s() supports 8/16/32/64-bit integers, bool, or pointers", name);
+        int int_only = !strcmp(name, "atomic_add") || !strcmp(name, "atomic_sub") ||
+                       !strcmp(name, "atomic_or") || !strcmp(name, "atomic_and") ||
+                       !strcmp(name, "atomic_xor");
+        if (int_only && et->kind != TY_INT)
+            fennec_error(e->line, 1, c->file, "%s() expects an integer pointer", name);
+        for (int i = 1; i < n; i++)
+            check_expr_expected(c, e->u.call.args[i], et);
+        e->vtype = is_store ? type_void() : et;
+        return e->vtype;
+    }
     if (!strcmp(name, "asm")) {
-        if (n != 1) fennec_error(e->line, 1, c->file, "asm() takes 1 argument");
+        if (n != 1 && n != 2 && n != 5 && n != 6)
+            fennec_error(e->line, 1, c->file,
+                         "asm() takes 1, 2, 5 or 6 arguments");
         if (c->unsafe_depth == 0)
             fennec_error(e->line, 1, c->file,
                          "'asm' is a raw operation; put it in an 'unsafe' block");
-        Type *at = check_expr(c, e->u.call.args[0]);
-        if (!is_string(at) || e->u.call.args[0]->kind != EX_STRING)
+        if (e->u.call.args[0]->kind != EX_STRING)
+            fennec_error(e->line, 1, c->file, "asm() expects a template string literal");
+        if (n == 1) { e->vtype = type_void(); return e->vtype; }
+        if (e->u.call.args[1]->kind != EX_STRING)
             fennec_error(e->line, 1, c->file,
-                         "asm() expects a string literal");
-        e->vtype = type_void();
+                         "asm() expects a clobber or constraint string literal");
+        if (n == 2) { e->vtype = type_void(); return e->vtype; }
+        if (e->u.call.args[3]->kind != EX_STRING)
+            fennec_error(e->line, 1, c->file,
+                         "asm() expects an input constraint string literal");
+        if (n == 6 && e->u.call.args[5]->kind != EX_STRING)
+            fennec_error(e->line, 1, c->file,
+                         "asm() expects a clobber string literal");
+        const char *oc = e->u.call.args[1]->u.sval;
+        if (!oc[0] || (oc[0] != '=' && oc[0] != '+'))
+            fennec_error(e->line, 1, c->file,
+                         "asm() output constraint must start with '=' or '+'");
+        Type *pt = check_expr(c, e->u.call.args[2]);
+        if (pt->kind != TY_PTR || !pt->elem || pt->elem->kind == TY_VOID)
+            fennec_error(e->line, 1, c->file,
+                         "asm() output operand must be a non-void pointer");
+        check_expr_expected(c, e->u.call.args[4], pt->elem);
+        e->vtype = pt->elem;
         return e->vtype;
     }
     if (!strcmp(name, "len")) {
@@ -549,6 +643,8 @@ static Type *check_call(Ctx *c, Expr *e) {
         return e->vtype;
     }
     if (!strcmp(name, "abs")) {
+        if (c->kernel_mode)
+            kernel_forbid(c, e->line, "abs()", "requires libm");
         if (n != 1) fennec_error(e->line, 1, c->file, "abs() takes 1 argument");
         Type *at = check_expr(c, e->u.call.args[0]);
         if (!is_numeric(at)) fennec_error(e->line, 1, c->file, "abs() expects a number");
@@ -598,6 +694,22 @@ static Type *check_call(Ctx *c, Expr *e) {
         e->vtype = type_bool();
         return e->vtype;
     }
+    if (!strcmp(name, "file_exists")) {
+        if (n != 1) fennec_error(e->line, 1, c->file, "file_exists() takes 1 argument");
+        Type *at = check_expr(c, e->u.call.args[0]);
+        if (!is_string(at)) fennec_error(e->line, 1, c->file, "file_exists() expects a path string");
+        e->vtype = type_bool();
+        return e->vtype;
+    }
+    if (!strcmp(name, "append_file")) {
+        if (n != 2) fennec_error(e->line, 1, c->file, "append_file() takes 2 arguments");
+        Type *at = check_expr(c, e->u.call.args[0]);
+        if (!is_string(at)) fennec_error(e->line, 1, c->file, "append_file() expects a path string");
+        Type *dt = check_expr(c, e->u.call.args[1]);
+        if (!is_string(dt)) fennec_error(e->line, 1, c->file, "append_file() expects string data");
+        e->vtype = type_bool();
+        return e->vtype;
+    }
     if (!strcmp(name, "read_bytes")) {
         if (n != 1) fennec_error(e->line, 1, c->file, "read_bytes() takes 1 argument");
         Type *at = check_expr(c, e->u.call.args[0]);
@@ -638,6 +750,8 @@ static Type *check_call(Ctx *c, Expr *e) {
         "floor","ceil","fabs", NULL };
     for (int i = 0; unary_math[i]; i++) {
         if (!strcmp(name, unary_math[i])) {
+            if (c->kernel_mode)
+                kernel_forbid(c, e->line, name, "requires libm");
             if (n != 1) fennec_error(e->line, 1, c->file, "%s() takes 1 argument", name);
             Type *at = check_expr(c, e->u.call.args[0]);
             if (!is_numeric(at)) fennec_error(e->line, 1, c->file, "%s() expects a number", name);
@@ -648,6 +762,8 @@ static Type *check_call(Ctx *c, Expr *e) {
     static const char *binary_math[] = { "pow","atan2","fmod", NULL };
     for (int i = 0; binary_math[i]; i++) {
         if (!strcmp(name, binary_math[i])) {
+            if (c->kernel_mode)
+                kernel_forbid(c, e->line, name, "requires libm");
             if (n != 2) fennec_error(e->line, 1, c->file, "%s() takes 2 arguments", name);
             Type *a = check_expr(c, e->u.call.args[0]);
             Type *b = check_expr(c, e->u.call.args[1]);
@@ -800,7 +916,13 @@ static Type *check_expr(Ctx *c, Expr *e) {
             if (lt->kind == TY_STRING || rt->kind == TY_STRING) {
                 if (lt->kind != TY_STRING || rt->kind != TY_STRING)
                     fennec_error(e->line, 1, c->file, "cannot mix a string and a number");
-                if (op == TK_PLUS) { e->vtype = type_string(); return e->vtype; }
+                if (op == TK_PLUS) {
+                    if (c->kernel_mode)
+                        kernel_forbid(c, e->line, "string +",
+                                      "string concatenation requires the runtime arena");
+                    e->vtype = type_string();
+                    return e->vtype;
+                }
                 if (op == TK_EQ || op == TK_NEQ || op == TK_LT || op == TK_LE ||
                     op == TK_GT || op == TK_GE) {
                     e->vtype = type_bool();
@@ -1086,7 +1208,7 @@ static Type *check_expr(Ctx *c, Expr *e) {
 
 static void check_stmt(Ctx *c, Stmt *s);
 
-static int switch_case_value(Ctx *c, Expr *e, long *out) {
+static int switch_case_value(Ctx *c, Expr *e, long long *out) {
     if (e->kind == EX_INT) { *out = e->u.ival; return 1; }
     if (e->kind == EX_UNARY && e->u.un.op == TK_MINUS &&
         e->u.un.e->kind == EX_INT) {
@@ -1246,6 +1368,9 @@ static void check_stmt(Ctx *c, Stmt *s) {
             break;
 
         case ST_PRINT: {
+            if (c->kernel_mode)
+                kernel_forbid(c, s->line, "print",
+                              "use an extern kernel logging function");
             if (s->u.print.n == 0)
                 fennec_error(s->line, 1, c->file, "print() needs a format string");
             Type *t0 = check_expr(c, s->u.print.args[0]);
@@ -1440,6 +1565,11 @@ static void check_stmt(Ctx *c, Stmt *s) {
             break;
         }
 
+        case ST_ARENA: {
+            check_block(c, s->u.arena_blk.body, s->u.arena_blk.n);
+            break;
+        }
+
         case ST_UNSAFE: {
             int mark = c->nsyms;
             c->unsafe_depth++;
@@ -1465,16 +1595,16 @@ static void check_stmt(Ctx *c, Stmt *s) {
                                      "switch has more than one 'else' branch");
                     have_else = 1;
                 } else {
-                    long v;
+                    long long v;
                     if (!switch_case_value(c, sc->value, &v))
                         fennec_error(sc->value->line, 1, c->file,
                                      "switch case must be an integer or enum constant");
                     for (int j = 0; j < i; j++) {
-                        long w;
+                        long long w;
                         if (s->u.sw.cases[j].value &&
                             switch_case_value(c, s->u.sw.cases[j].value, &w) && w == v)
                             fennec_error(sc->value->line, 1, c->file,
-                                         "duplicate switch case %ld", v);
+                                         "duplicate switch case %lld", v);
                     }
                 }
                 int mark = c->nsyms;
@@ -1554,11 +1684,13 @@ static void check_consts(Ctx *c) {
 /* Entry point                                                         */
 /* ------------------------------------------------------------------ */
 
-void fennec_semantic(Program *prog, const char *filename) {
+static void semantic_impl(Program *prog, const char *filename, int require_main,
+                          int kernel_mode) {
     Ctx c;
     memset(&c, 0, sizeof(c));
     c.prog = prog;
     c.file = filename;
+    c.kernel_mode = kernel_mode;
 
     check_consts(&c);
 
@@ -1586,9 +1718,12 @@ void fennec_semantic(Program *prog, const char *filename) {
     }
     for (int i = 0; i < prog->nfuncs; i++)
         for (int j = i + 1; j < prog->nfuncs; j++)
-            if (!strcmp(prog->funcs[i]->name, prog->funcs[j]->name))
+            if (!strcmp(prog->funcs[i]->name, prog->funcs[j]->name)) {
+                if (prog->funcs[i]->is_extern && prog->funcs[j]->is_extern)
+                    continue;
                 fennec_error(prog->funcs[j]->line, 1, filename,
                              "function '%s' defined twice", prog->funcs[i]->name);
+            }
 
     /* resolve declared types */
     for (int i = 0; i < prog->nstructs; i++) {
@@ -1636,6 +1771,25 @@ void fennec_semantic(Program *prog, const char *filename) {
                 fennec_error(f->line, 1, filename,
                              "a variadic extern needs at least one fixed parameter");
         }
+        if (kernel_mode && !strcmp(f->name, "printf"))
+            kernel_forbid(&c, f->line, "printf", "use an extern kernel logging function");
+        if (f->section) {
+            if (!f->section[0])
+                fennec_error(f->line, 1, filename, "section name cannot be empty");
+            for (const char *sp = f->section; *sp; sp++)
+                if (*sp == '"' || *sp == '\\' || (unsigned char)*sp < 0x20)
+                    fennec_error(f->line, 1, filename,
+                                 "section name contains an invalid character");
+        }
+        if (f->is_main && (f->section || f->is_interrupt))
+            fennec_error(f->line, 1, filename,
+                         "main() cannot have section or interrupt attributes");
+        if (f->is_extern && (f->section || f->is_interrupt))
+            fennec_error(f->line, 1, filename,
+                         "extern functions cannot have section or interrupt attributes");
+        if (kernel_mode && f->is_main)
+            fennec_error(f->line, 1, filename,
+                         "the kernel profile is library-only; main is not allowed");
         if (f->is_extern && f->is_main)
             fennec_error(f->line, 1, filename, "main() cannot be extern");
         if (f->is_main) {
@@ -1649,10 +1803,11 @@ void fennec_semantic(Program *prog, const char *filename) {
     int has_main = 0;
     for (int i = 0; i < prog->nfuncs; i++)
         if (prog->funcs[i]->is_main) has_main = 1;
-    if (!has_main)
+    if (require_main && !has_main)
         fennec_error(1, 1, filename, "program has no 'func main()' entry point");
 
-    /* check bodies */
+    /* check bodies: report one error per top-level statement and continue */
+    fennec_error_count = 0;
     for (int i = 0; i < prog->nfuncs; i++) {
         Function *f = prog->funcs[i];
         if (f->is_extern) continue;
@@ -1661,9 +1816,46 @@ void fennec_semantic(Program *prog, const char *filename) {
         c.block_depth = 0;
         c.loop_depth = 0;
         c.unsafe_depth = 0;
+        c.switch_depth = 0;
         for (int j = 0; j < f->nparams; j++)
             sym_add(&c, f->params[j].name, f->params[j].type, f->params[j].line);
-        for (int j = 0; j < f->nbody; j++) check_stmt(&c, f->body[j]);
+        for (volatile int j = 0; j < f->nbody; j++) {
+            int save_nsyms = c.nsyms;
+            int save_block = c.block_depth;
+            int save_loop = c.loop_depth;
+            int save_unsafe = c.unsafe_depth;
+            int save_switch = c.switch_depth;
+            int before = fennec_error_count;
+            fennec_error_collect = 1;
+            if (setjmp(fennec_error_jmp) == 0)
+                check_stmt(&c, f->body[j]);
+            fennec_error_collect = 0;
+            if (fennec_error_count != before) {
+                c.nsyms = save_nsyms;
+                c.block_depth = save_block;
+                c.loop_depth = save_loop;
+                c.unsafe_depth = save_unsafe;
+                c.switch_depth = save_switch;
+            }
+        }
     }
+    fennec_error_collect = 0;
+    if (fennec_error_count) {
+        fprintf(stderr, "fennec: %d semantic error(s) in %s\n",
+                fennec_error_count, filename);
+        exit(1);
+    }
+}
+
+void fennec_semantic(Program *prog, const char *filename) {
+    semantic_impl(prog, filename, 1, 0);
+}
+
+void fennec_semantic_lib(Program *prog, const char *filename) {
+    semantic_impl(prog, filename, 0, 0);
+}
+
+void fennec_semantic_kernel_lib(Program *prog, const char *filename) {
+    semantic_impl(prog, filename, 0, 1);
 }
 

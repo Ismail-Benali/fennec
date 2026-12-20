@@ -1,0 +1,3 @@
+func on_panic(string msg, i32 line) |> let x: i32 = 0 <|
+func install() |> set_panic_hook(on_panic) <|
+

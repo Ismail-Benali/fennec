@@ -1,0 +1,6 @@
+rtu len=8
+rtu addr=1 fn=3 dlen=4 crc=2692
+tcp len=12
+tcp tid=4660 unit=1 fn=3 dlen=4
+pdu=0 0 0 1
+short rejected

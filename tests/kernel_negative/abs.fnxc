@@ -1,0 +1,2 @@
+func mag(int x) -> int |> return abs(x) <|
+

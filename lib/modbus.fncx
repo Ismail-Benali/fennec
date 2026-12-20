@@ -1,0 +1,136 @@
+enum ModbusError |>
+    TooShort
+    BadCrc
+    BadAddress
+    BadFunction
+    BadProtocol
+    BadLength
+    NoSpace
+<|
+
+struct ModbusRtu |>
+    address: u8
+    function: u8
+    data: slice<u8>
+    crc: u16
+<|
+
+struct ModbusTcp |>
+    transaction: u16
+    unit: u8
+    function: u8
+    data: slice<u8>
+<|
+
+func modbus_valid_address(u8 a) -> bool |>
+    return a <= (247 as u8)
+<|
+
+func modbus_valid_function(u8 f) -> bool |>
+    return f != 0 && f != 128
+<|
+
+func modbus_crc16(slice<u8> data) -> u16 |>
+    let crc: i32 = 65535
+    for x in data |>
+        crc = crc ^ (x as i32)
+        let bit: i32 = 0
+        while bit < 8 |>
+            if (crc & 1) != 0 |>
+                crc = (crc >> 1) ^ 40961
+            <| else |>
+                crc = crc >> 1
+            <|
+            bit = bit + 1
+        <|
+    <|
+    return (crc & 65535) as u16
+<|
+
+func modbus_rtu_parse(slice<u8> frame) -> Result<ModbusRtu, ModbusError> |>
+    let n: i32 = len(frame)
+    if n < 4 |> return Err(ModbusError.TooShort) <|
+    let crc = modbus_crc16(frame[0..(n - 2)])
+    let want: i32 = (frame[n - 2] as i32) | ((frame[n - 1] as i32) << 8)
+    if (crc as i32) != want |> return Err(ModbusError.BadCrc) <|
+    let addr: u8 = frame[0]
+    if !modbus_valid_address(addr) |> return Err(ModbusError.BadAddress) <|
+    let fnc: u8 = frame[1]
+    if !modbus_valid_function(fnc) |> return Err(ModbusError.BadFunction) <|
+    return Ok(ModbusRtu{ address: addr, function: fnc, data: frame[2..(n - 2)], crc: crc })
+<|
+
+func modbus_tcp_parse(slice<u8> frame) -> Result<ModbusTcp, ModbusError> |>
+    let n: i32 = len(frame)
+    if n < 8 |> return Err(ModbusError.TooShort) <|
+    let proto: i32 = ((frame[2] as i32) << 8) | (frame[3] as i32)
+    if proto != 0 |> return Err(ModbusError.BadProtocol) <|
+    let mlen: i32 = ((frame[4] as i32) << 8) | (frame[5] as i32)
+    if mlen < 2 |> return Err(ModbusError.BadLength) <|
+    if mlen != n - 6 |> return Err(ModbusError.BadLength) <|
+    let unit: u8 = frame[6]
+    if !modbus_valid_address(unit) |> return Err(ModbusError.BadAddress) <|
+    let fnc: u8 = frame[7]
+    if !modbus_valid_function(fnc) |> return Err(ModbusError.BadFunction) <|
+    let tid: u16 = (((frame[0] as i32) << 8) | (frame[1] as i32)) as u16
+    return Ok(ModbusTcp{ transaction: tid, unit: unit, function: fnc, data: frame[8..n] })
+<|
+
+func modbus_rtu_build(u8 address, u8 function, slice<u8> data, slice<u8> out) -> Result<i32, ModbusError> |>
+    if !modbus_valid_address(address) |> return Err(ModbusError.BadAddress) <|
+    if !modbus_valid_function(function) |> return Err(ModbusError.BadFunction) <|
+    let dlen: i32 = len(data)
+    let need: i32 = dlen + 4
+    if len(out) < need |> return Err(ModbusError.NoSpace) <|
+    out[0] = address
+    out[1] = function
+    let i: i32 = 0
+    while i < dlen |>
+        out[2 + i] = data[i]
+        i = i + 1
+    <|
+    let crc = modbus_crc16(out[0..(dlen + 2)])
+    out[2 + dlen] = ((crc as i32) & 255) as u8
+    out[3 + dlen] = ((crc as i32) >> 8) as u8
+    return Ok(need)
+<|
+
+func modbus_rtu_to_tcp(slice<u8> rtu, u16 transaction, slice<u8> out) -> Result<i32, ModbusError> |>
+    let parsed: ModbusRtu = modbus_rtu_parse(rtu)?
+    let n: i32 = len(rtu)
+    let need: i32 = n + 4
+    if len(out) < need |> return Err(ModbusError.NoSpace) <|
+    let mlen: i32 = n - 2
+    let tid: i32 = transaction as i32
+    out[0] = ((tid >> 8) & 255) as u8
+    out[1] = (tid & 255) as u8
+    out[2] = 0
+    out[3] = 0
+    out[4] = ((mlen >> 8) & 255) as u8
+    out[5] = (mlen & 255) as u8
+    out[6] = parsed.address
+    let i: i32 = 1
+    while i < n - 2 |>
+        out[6 + i] = rtu[i]
+        i = i + 1
+    <|
+    return Ok(need)
+<|
+
+func modbus_tcp_to_rtu(slice<u8> tcp, slice<u8> out) -> Result<i32, ModbusError> |>
+    let parsed: ModbusTcp = modbus_tcp_parse(tcp)?
+    let n: i32 = len(tcp)
+    let pdu: i32 = n - 7
+    let need: i32 = pdu + 3
+    if len(out) < need |> return Err(ModbusError.NoSpace) <|
+    out[0] = parsed.unit
+    let i: i32 = 0
+    while i < pdu |>
+        out[1 + i] = tcp[7 + i]
+        i = i + 1
+    <|
+    let crc = modbus_crc16(out[0..(pdu + 1)])
+    out[1 + pdu] = ((crc as i32) & 255) as u8
+    out[2 + pdu] = ((crc as i32) >> 8) as u8
+    return Ok(need)
+<|

@@ -24,8 +24,11 @@ in the README.
 ```
 func let if else while for in return import print true false
 struct enum match switch case defer break continue const
-extern ptr fn global unsafe packed sizeof offsetof volatile null as
+extern ptr fn global unsafe packed sizeof offsetof volatile null as arena
 ```
+
+`section`, `interrupt` and `noreturn` are contextual names used in function
+attributes and return types; they are not general expression identifiers.
 
 ### 1.4 Literals
 
@@ -189,6 +192,31 @@ extern "C" func name(type param, ...) -> returntype
   and they need at least one fixed parameter: `extern "C" func printf(string
   fmt, ...) -> i32`. Arguments after the fixed parameters are passed through
   unchanged.
+
+### 5.1 Function attributes and noreturn
+
+A function definition may be preceded by `section("name")` and/or `interrupt`:
+
+```
+section(".isr_vectors") interrupt func uart_isr() |>
+    ...
+<|
+```
+
+- `section("name")` requires a non-empty string literal. Names containing
+  quotes, backslashes or control characters are rejected. The generated C uses
+  a `section` attribute (plus `used`) and places the function in that linker
+  section.
+- `interrupt` emits the toolchain's interrupt attribute on ARM and RISC-V
+  targets (`__attribute__((interrupt))`) and no attribute on hosted targets.
+  The compiler does not validate the calling convention, register save set or
+  vector-table layout for the target; those remain the toolchain/project's
+  responsibility.
+- Attributes are rejected on `main` and on `extern` function declarations.
+- A return type written as `noreturn` emits an `__attribute__((noreturn)) void`
+  function and an unreachable path if control reaches the end of the body. It
+  is intended for panic/halt helpers and is not a substitute for terminating
+  every path with `return` in ordinary functions.
 
 ## 6. Statements
 
@@ -418,7 +446,62 @@ Related expressions:
 - Packed structs and `volatile` change the generated C layout/qualifiers; both
   are compile-time attributes with no run-time cost.
 
-### 6.15 Function pointers
+Atomic builtins and `asm` are also raw operations and require `unsafe`:
+
+- `atomic_load(ptr<T>) -> T`
+- `atomic_store(ptr<T>, T) -> void`
+- `atomic_xchg(ptr<T>, T) -> T` (returns the previous value)
+- `atomic_add`, `atomic_sub`, `atomic_or`, `atomic_and`, `atomic_xor`
+  (`ptr<T>, T -> T`, returning the previous value; `T` must be an integer)
+- `atomic_cas(ptr<T>, T expected, T desired) -> T` (returns the value observed
+  at the target; stores `desired` only when it equals `expected`)
+- `atomic_fence() -> void`
+
+`T` may be an 8/16/32/64-bit integer, `bool` or a pointer type. Operations
+compile to GCC/Clang `__atomic_*` builtins with `__ATOMIC_SEQ_CST`; no
+`<stdatomic.h>` types are required. The compiler does not add synchronization
+around other runtime state or prove user-level lock-freedom.
+
+`asm` accepts a template string literal and an optional clobber list or one
+output/input operand pair:
+
+```
+asm("nop")                                      // void
+asm("nop", "cc, memory")                        // void, clobber list
+asm("mov %1, %0", "=r", &out, "r", value)       // returns out's value
+asm("mov %1, %0", "=r", &out, "r", value, "cc")  // with clobbers
+```
+
+The 5- and 6-argument forms require argument 0 (template), argument 1 (output
+constraint), argument 3 (input constraint) and, for 6 arguments, argument 5
+(clobber list) to be string literals. The output constraint must start with
+`=` or `+`; argument 2 must be a non-void pointer `ptr<T>` and argument 4 must
+have type `T`. The generated sequence loads the initial output value, runs the
+GNU extended asm with `%0` as the output and `%1` as the input, stores the
+output back through the pointer, and yields the output value. Clobber strings
+are comma-separated names such as `"cc, memory"`. Constraints, clobbers,
+template syntax and target operand rules are the caller's responsibility and
+are not validated by Fennec.
+
+### 6.15 arena scopes
+
+```
+arena |>
+    let s: string = "temporary" + " value"
+    print("%s\n", s)
+<|
+```
+
+An `arena` block (also accepted with `{ ... }`) records the current arena mark
+on entry and releases every compiler-managed allocation made inside the block
+when the block exits, including on early `return`. Allocations made before the
+block are preserved. Do not keep pointers, slices or strings that refer to
+storage from a finished `arena` block. Memory allocated outside any `arena`
+block remains until process exit or an enclosing scope cleanup. The
+allocation backend must be available: hosted executables use `malloc` by
+default, while freestanding builds need `set_allocator`.
+
+### 6.16 Function pointers
 
 ```
 func add(i32 a, i32 b) -> i32 |> return a + b <|
@@ -494,12 +577,19 @@ Every other import names a Fennec module and emits no `#include`. The compiler
 loads the module recursively, before the importing file, and loads each file
 only once:
 
-- A dotted name maps to directories: `import lib.util` reads `lib/util.fnc`.
-- A path is used as written; `.fnc` is appended when missing.
+- A dotted name maps to directories: `import lib.util` looks for
+  `lib/util.fncx` first, then `lib/util.fnc`.
+- A path is used as written; an extension is appended when missing, trying
+  `.fncx` before `.fnc`.
 - Resolution is relative to the importing file first, then the working
   directory.
 - Module imports may appear anywhere a top-level import is allowed; their
   functions, structs and enums become part of the program.
+
+A `.fncx` file is a module-only Fennec source file. It is compiled and merged
+like a `.fnc` module, but it must not define `main`; a compiler that loads a
+`.fncx` file containing `main` (as an import or as a top-level input) rejects
+the program.
 
 A file reached both as a top-level input and as a module is still compiled
 once.
@@ -524,15 +614,25 @@ once.
 | `Ok` / `Err` | `Ok(value)` / `Err(error)` | `Result<T, E>` (contextual) |
 | unary math | `sqrt`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `exp`, `log`, `log10`, `floor`, `ceil`, `fabs` | `f64` |
 | binary math | `pow`, `atan2`, `fmod` | `f64` |
+| atomics | `atomic_load`, `atomic_store`, `atomic_xchg`, `atomic_add`, `atomic_sub`, `atomic_or`, `atomic_and`, `atomic_xor`, `atomic_cas`, `atomic_fence` | see 6.14; require `unsafe` |
+| inline asm | `asm(template [, ...])` | see 6.14; requires `unsafe` |
+
+The atomic builtins lower to GCC/Clang sequentially consistent `__atomic_*`
+operations and are available in minimal/freestanding builds when the target
+compiler supports the type. `asm` lowers to GNU extended asm and is likewise
+restricted to the GNU C toolchain extensions documented in 6.14.
 
 ## 10. Memory model
 
 There is no manual memory management in Fennec source. String concatenation
-allocates from a process-wide arena; the arena is released automatically when
-the program exits. Variables are stack allocated. There is no tracing garbage
-collector, and reclamation is not yet per scope: everything allocated by
-runtime helpers lives until exit. `read_bytes` allocates its buffer with
-`malloc`; like the arena, it is released when the process exits.
+and other compiler-managed results allocate from an arena. An `arena { ... }`
+block releases allocations made within it on block exit (including early
+returns); allocations outside any arena block remain until process exit. In a
+hosted executable the full runtime releases the remaining arena at process
+exit (`atexit`). In freestanding builds no allocator is assumed: allocation
+helpers panic when no allocator is installed, and the kernel profile rejects
+allocating helpers entirely. `read_bytes` allocates its buffer
+directly with `malloc` in hosted builds and is not freed by the arena.
 
 ### 10.1 Run-time checks
 
@@ -560,7 +660,99 @@ file:line:col: error: message
 
 The compiler stops at the first error and exits with status 1.
 
-## 12. Grammar (EBNF)
+## 12. Static library builds
+
+The `fennec lib` driver command builds a component as a C static library:
+
+```
+fennec lib component.fnc -o libfoo.a
+```
+
+It writes `libfoo.c` (generated C, kept for audit), `libfoo.h` (public header)
+and `libfoo.a`. Library inputs must not define `main`; semantic analysis runs
+in library mode where an entry point is not required.
+
+The header declares every non-`extern` function as its generated C symbol
+`fn_<name>` with the same parameter and return types as the generated C. It
+also declares `F_slice`, `F_<Struct>` typedefs, enum constants, function
+pointer and `Result` typedefs, and the optional `fennec_runtime_init()` /
+`fennec_runtime_cleanup()` hooks. It also declares
+`fennec_set_panic_hook(void (*handler)(const char *msg, int32_t line))`, an
+optional handler invoked when a runtime check fails. A normal hosted executable
+exits with status 1 after the handler returns; freestanding and library builds
+halt in a loop after the handler returns, so a terminating handler should not
+return. Calls in the other direction use the normal `extern "C"` declaration,
+with the C host providing the definition.
+
+Library builds use the minimal runtime: the generated C includes only the
+headers and helpers the component actually uses. Allocation, files, strings,
+formatted output and math are emitted only when referenced, so an
+allocation-free component has no libc dependency even without `--freestanding`;
+`--freestanding` also removes the libc prelude. Minimal library builds emit no
+program entry point.
+
+### 12.1 Kernel profile
+
+`fennec lib component.fncx -o libfoo.a --kernel` selects the embedded kernel
+profile. It implies `--freestanding` and additionally enforces at compile time:
+
+- `main` is not allowed (the profile is library-only);
+- `print`, `printf`, `arg`, `arg_count`, `rand`, `set_allocator`,
+  `set_panic_hook`, `set_output`, file helpers, allocating string/hex/base64
+  helpers, `string +` and math/libm helpers are rejected;
+- generated C has no `__fennec_user_main`, `main`, `_start` or `__fennec_entry`;
+- no libc includes or helpers are emitted (only `<stdint.h>`, `<stdbool.h>`,
+  `<stddef.h>` and any explicitly imported headers);
+- the header does not expose `fennec_runtime_init`,
+  `fennec_runtime_cleanup` or `fennec_set_panic_hook`;
+- runtime checks call a weak hook
+  `void fennec_kernel_panic(const char *msg, int32_t line)` declared in the
+  header. The default definition halts in a loop; a host or target support file
+  may provide a strong replacement.
+
+Atomics, `asm`, `volatile`, `arena` scopes and `section`/`interrupt` function
+attributes can be used in kernel libraries. Atomics and `asm` still require
+`unsafe`; their target support is the C compiler's responsibility.
+
+### 12.2 Check command
+
+`fennec check file.fnc [more.fnc ...]` parses and type-checks each input as a
+separate program without generating C. It reports `fennec: check ok (N files)`
+on success and uses the normal diagnostic format and non-zero exit status on
+failure.
+
+## 13. Cross-compilation targets
+
+The `fennec cross` driver command compiles a program to a bare-metal ELF:
+
+```
+fennec cross app.fnc --target cortex-m3 -o build/app.elf
+fennec cross app.fnc --target riscv32 -o build/app.elf
+```
+
+It emits minimal freestanding C (only referenced includes, types and helpers;
+no libc prelude) next to the ELF and links it with `-nostdlib` and the
+compiler's `libgcc` against the files in `targets/<target>/` (startup code,
+linker script and a small support file providing `putchar` over the target
+UART and `fennec_target_exit(int)`).
+
+Defined targets:
+
+- `cortex-m3`: Thumb-2 Cortex-M3 via `arm-none-eabi-gcc`; vector table at
+  0x0, RAM at 0x20000000, UART0 at 0x4000C000 (QEMU `lm3s6965evb`),
+  semihosting exit via `bkpt 0xAB` (SYS_EXIT, reason 0x20026 for success).
+- `riscv32`: RV32I via `riscv64-unknown-elf-gcc -march=rv32i -mabi=ilp32`;
+  entry at 0x80000000, NS16550 UART at 0x10000000 and SiFive test finisher at
+  0x100000 (QEMU `virt`, `-bios none`).
+
+`--cc <compiler>` overrides the compiler selected for the target. Atomic
+builtins are emitted as GNU `__atomic_*` operations and require the target
+compiler to support the requested width; the `riscv32` target currently uses
+`-march=rv32i` without the A (atomic) extension, while Cortex-M3 supports
+32-bit libatomic/compiler atomic sequences. Verify the generated instructions
+and any `libatomic` dependency for the selected target.
+
+## 14. Grammar (EBNF)
 
 ```
 program     = { import | extern | function | struct | enum | const | global } EOF ;
@@ -570,17 +762,19 @@ import      = "import" ( IDENT { "." IDENT } | STRING ) [ ";" ] ;
 extern      = "extern" [ STRING ] "func" IDENT
               "(" [ param { "," param } [ "," "..." ] ] ")"
               [ "->" type ] [ ";" ] ;
-function    = "func" IDENT "(" [ param { "," param } ] ")"
+attr        = "section" "(" STRING ")" | "interrupt" ;
+function    = { attr } "func" IDENT "(" [ param { "," param } ] ")"
               [ "->" type ] block ;
 param       = type IDENT ;
 struct      = "struct" [ "packed" ] IDENT
               "|>" { IDENT ":" type [ "," | ";" ] } "<|" ;
 enum        = "enum" IDENT "|>" { IDENT [ "," | ";" ] } "<|" ;
-block       = "|>" { statement } "<|" ;
+block       = ( "|>" { statement } "<|" | "{" { statement } "}" ) ;
 
 statement   = let | print | if | while | for | return | defer | match
-            | switch | break | continue | unsafe | expr_stmt ;
+            | switch | break | continue | unsafe | arena | expr_stmt ;
 unsafe      = "unsafe" block ;
+arena       = "arena" block ;
 let         = "let" IDENT [ ":" type ] "=" expr [ ";" ] ;
 print       = "print" "(" expr { "," expr } ")" [ ";" ] ;
 if          = "if" ( "let" rpattern "=" expr | expr ) block
@@ -625,6 +819,7 @@ primary     = INT | DOUBLE | STRING | "true" | "false" | "null" | IDENT
 type        = "volatile" type | "ptr" "<" type ">"
             | "fn" "(" [ type { "," type } ] ")" [ "->" type ] | IDENT
             | "array" "<" type "," INT ">"
-            | "slice" "<" type ">" | "Result" "<" type "," type ">" ;
+            | "slice" "<" type ">" | "Result" "<" type "," type ">"
+            | "noreturn" ;
 ```
 

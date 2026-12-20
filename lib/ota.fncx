@@ -1,0 +1,175 @@
+enum OtaError |>
+    TooShort
+    BadMagic
+    BadVersion
+    BadLength
+    BadCrc
+    BadTlv
+    NotFound
+    BadValue
+    NoSpace
+<|
+
+struct OtaManifest |>
+    version: u16
+    flags: u16
+    payload: slice<u8>
+    crc: u32
+<|
+
+struct OtaEntry |>
+    kind: u16
+    value: slice<u8>
+    next: i32
+<|
+
+func ota_u16le(slice<u8> b, i32 off) -> u16 |>
+    let v: i32 = (b[off] as i32) | ((b[off + 1] as i32) << 8)
+    return v as u16
+<|
+
+func ota_u32le(slice<u8> b, i32 off) -> u32 |>
+    let lo: u32 = ota_u16le(b, off) as u32
+    let hi: u32 = ota_u16le(b, off + 2) as u32
+    return lo | (hi << 16)
+<|
+
+func ota_crc32(slice<u8> data) -> u32 |>
+    let crc: u32 = 4294967295 as u32
+    for x in data |>
+        crc = crc ^ (x as u32)
+        let bit: i32 = 0
+        while bit < 8 |>
+            if (crc & (1 as u32)) != (0 as u32) |>
+                crc = (crc >> 1) ^ (3988292384 as u32)
+            <| else |>
+                crc = crc >> 1
+            <|
+            bit = bit + 1
+        <|
+    <|
+    return crc ^ (4294967295 as u32)
+<|
+
+func ota_parse(slice<u8> frame) -> Result<OtaManifest, OtaError> |>
+    let n: i32 = len(frame)
+    if n < 16 |> return Err(OtaError.TooShort) <|
+    if frame[0] != 70 |> return Err(OtaError.BadMagic) <|
+    if frame[1] != 79 |> return Err(OtaError.BadMagic) <|
+    if frame[2] != 84 |> return Err(OtaError.BadMagic) <|
+    if frame[3] != 65 |> return Err(OtaError.BadMagic) <|
+    let version: u16 = ota_u16le(frame, 4)
+    if version != 1 |> return Err(OtaError.BadVersion) <|
+    let flags: u16 = ota_u16le(frame, 6)
+    let plen: u32 = ota_u32le(frame, 8)
+    if plen != ((n - 16) as u32) |> return Err(OtaError.BadLength) <|
+    let payload: slice<u8> = frame[16..n]
+    let crc: u32 = ota_u32le(frame, 12)
+    if ota_crc32(payload) != crc |> return Err(OtaError.BadCrc) <|
+    return Ok(OtaManifest{ version: version, flags: flags, payload: payload, crc: crc })
+<|
+
+func ota_entry_at(slice<u8> payload, i32 offset) -> Result<OtaEntry, OtaError> |>
+    let n: i32 = len(payload)
+    if offset < 0 |> return Err(OtaError.BadTlv) <|
+    if offset > n |> return Err(OtaError.BadTlv) <|
+    if offset == n |> return Err(OtaError.NotFound) <|
+    if n - offset < 4 |> return Err(OtaError.BadTlv) <|
+    let kind: u16 = ota_u16le(payload, offset)
+    let vlen: i32 = ota_u16le(payload, offset + 2) as i32
+    if n - offset - 4 < vlen |> return Err(OtaError.BadTlv) <|
+    let next: i32 = offset + 4 + vlen
+    let value: slice<u8> = payload[(offset + 4)..next]
+    return Ok(OtaEntry{ kind: kind, value: value, next: next })
+<|
+
+func ota_validate(slice<u8> payload) -> Result<i32, OtaError> |>
+    let off: i32 = 0
+    let count: i32 = 0
+    let n: i32 = len(payload)
+    while off < n |>
+        let e: OtaEntry = ota_entry_at(payload, off)?
+        off = e.next
+        count = count + 1
+    <|
+    return Ok(count)
+<|
+
+func ota_find(slice<u8> payload, u16 kind) -> Result<OtaEntry, OtaError> |>
+    let off: i32 = 0
+    let n: i32 = len(payload)
+    while off < n |>
+        let e: OtaEntry = ota_entry_at(payload, off)?
+        if e.kind == kind |>
+            return Ok(e)
+        <|
+        off = e.next
+    <|
+    return Err(OtaError.NotFound)
+<|
+
+func ota_value_u8(slice<u8> value) -> Result<u8, OtaError> |>
+    if len(value) != 1 |> return Err(OtaError.BadValue) <|
+    return Ok(value[0])
+<|
+
+func ota_value_u16(slice<u8> value) -> Result<u16, OtaError> |>
+    if len(value) != 2 |> return Err(OtaError.BadValue) <|
+    return Ok(ota_u16le(value, 0))
+<|
+
+func ota_value_u32(slice<u8> value) -> Result<u32, OtaError> |>
+    if len(value) != 4 |> return Err(OtaError.BadValue) <|
+    return Ok(ota_u32le(value, 0))
+<|
+
+func ota_tlv_write(u16 kind, slice<u8> value, slice<u8> out) -> Result<i32, OtaError> |>
+    let vlen: i32 = len(value)
+    if vlen > 65535 |> return Err(OtaError.BadValue) <|
+    let need: i32 = 4 + vlen
+    if len(out) < need |> return Err(OtaError.NoSpace) <|
+    let k: i32 = kind as i32
+    out[0] = (k & 255) as u8
+    out[1] = ((k >> 8) & 255) as u8
+    out[2] = (vlen & 255) as u8
+    out[3] = ((vlen >> 8) & 255) as u8
+    let i: i32 = 0
+    while i < vlen |>
+        out[4 + i] = value[i]
+        i = i + 1
+    <|
+    return Ok(need)
+<|
+
+func ota_build(u16 version, u16 flags, slice<u8> payload, slice<u8> out) -> Result<i32, OtaError> |>
+    if version != 1 |> return Err(OtaError.BadVersion) <|
+    let plen: i32 = len(payload)
+    let need: i32 = 16 + plen
+    if len(out) < need |> return Err(OtaError.NoSpace) <|
+    out[0] = 70
+    out[1] = 79
+    out[2] = 84
+    out[3] = 65
+    let v: i32 = version as i32
+    out[4] = (v & 255) as u8
+    out[5] = ((v >> 8) & 255) as u8
+    let f: i32 = flags as i32
+    out[6] = (f & 255) as u8
+    out[7] = ((f >> 8) & 255) as u8
+    let pl: u32 = plen as u32
+    out[8] = (pl & (255 as u32)) as u8
+    out[9] = ((pl >> 8) & (255 as u32)) as u8
+    out[10] = ((pl >> 16) & (255 as u32)) as u8
+    out[11] = ((pl >> 24) & (255 as u32)) as u8
+    let crc: u32 = ota_crc32(payload)
+    out[12] = (crc & (255 as u32)) as u8
+    out[13] = ((crc >> 8) & (255 as u32)) as u8
+    out[14] = ((crc >> 16) & (255 as u32)) as u8
+    out[15] = ((crc >> 24) & (255 as u32)) as u8
+    let i: i32 = 0
+    while i < plen |>
+        out[16 + i] = payload[i]
+        i = i + 1
+    <|
+    return Ok(need)
+<|

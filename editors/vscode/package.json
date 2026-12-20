@@ -1,0 +1,30 @@
+{
+  "name": "fennec-language",
+  "displayName": "Fennec",
+  "description": "Syntax highlighting and snippets for the Fennec language.",
+  "version": "0.1.0",
+  "engines": { "vscode": "^1.70.0" },
+  "categories": ["Programming Languages"],
+  "contributes": {
+    "languages": [
+      {
+        "id": "fennec",
+        "aliases": ["Fennec", "fennec"],
+        "extensions": [".fnc", ".fncx"]
+      }
+    ],
+    "grammars": [
+      {
+        "language": "fennec",
+        "scopeName": "source.fennec",
+        "path": "./syntaxes/fennec.tmLanguage.json"
+      }
+    ],
+    "snippets": [
+      {
+        "language": "fennec",
+        "path": "./snippets/fennec.json"
+      }
+    ]
+  }
+}

@@ -1,0 +1,4 @@
+full=256 free=0 add=0
+first=0 peek=1 len=255
+cleared=0
+push=1 pop=65

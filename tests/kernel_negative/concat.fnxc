@@ -1,0 +1,2 @@
+func join(string a, string b) -> string |> return a + b <|
+

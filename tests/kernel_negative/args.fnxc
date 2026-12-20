@@ -1,0 +1,2 @@
+func count() -> int |> return arg_count() <|
+

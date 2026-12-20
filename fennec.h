@@ -14,7 +14,7 @@ typedef enum {
     TK_FUNC, TK_LET, TK_IF, TK_ELSE, TK_WHILE, TK_FOR, TK_IN,
 TK_RETURN, TK_IMPORT, TK_PRINT, TK_TRUE, TK_FALSE, TK_EXTERN,
 TK_STRUCT, TK_ENUM, TK_MATCH, TK_SWITCH, TK_CASE, TK_DEFER, TK_BREAK, TK_CONTINUE, TK_CONST, TK_GLOBAL,
-TK_PTR, TK_FN, TK_UNSAFE, TK_PACKED, TK_SIZEOF, TK_OFFSETOF, TK_VOLATILE,
+TK_PTR, TK_FN, TK_UNSAFE, TK_PACKED, TK_SIZEOF, TK_OFFSETOF, TK_VOLATILE, TK_ARENA,
 TK_NULL,
 
     /* punctuation */
@@ -34,7 +34,7 @@ typedef struct {
     int line;
     int col;
     char *text;
-    long ival;
+    long long ival;
     double dval;
 } Token;
 
@@ -105,7 +105,7 @@ struct Expr {
     int is_fn_ref;   /* EX_IDENT naming a function (takes its address) */
     int is_named_const; /* EX_IDENT naming a top-level const or global */
     union {
-        long ival;
+        long long ival;
         double dval;
         char *sval;
         char *name;
@@ -126,16 +126,16 @@ struct Expr {
 
 typedef enum {
     ST_LET, ST_EXPR, ST_IF, ST_WHILE, ST_FOR, ST_RETURN, ST_PRINT,
-    ST_DEFER, ST_MATCH, ST_SWITCH, ST_BREAK, ST_CONTINUE, ST_UNSAFE
+    ST_DEFER, ST_MATCH, ST_SWITCH, ST_BREAK, ST_CONTINUE, ST_UNSAFE, ST_ARENA
 } StmtKind;
 
 typedef struct {
     int is_wild;
     int is_negative;
-    long ival;
+    long long ival;
     int has_range;
     int range_inclusive;
-    long hi;
+    long long hi;
     char *enum_type;   /* NULL unless an enum item pattern */
     char *enum_item;
     int result_kind;   /* 0 none, 1 Ok(...), 2 Err(...) */
@@ -171,6 +171,7 @@ struct Stmt {
         struct { Expr *subject; MatchArm *arms; int narms; int is_result; } match;
         struct { Expr *cond; SwitchCase *cases; int ncases; } sw;
         struct { Stmt **body; int n; } unsafe_blk;
+        struct { Stmt **body; int n; } arena_blk;
     } u;
 };
 
@@ -207,6 +208,8 @@ typedef struct {
     int is_main;
     int is_extern;      /* declared C function (no body) */
     int is_variadic;    /* extern "C" func f(T, ...) */
+    char *section;      /* section("name") function attribute */
+    int is_interrupt;   /* interrupt function attribute */
     int line;
     char *filename;     /* source file, for #line */
     Stmt **body;
@@ -241,12 +244,20 @@ typedef struct {
 Token   *fennec_lex(const char *src, int *out_count, const char *filename);
 Program *fennec_parse(Token *tokens, int count, const char *filename);
 void     fennec_semantic(Program *prog, const char *filename);
+void     fennec_semantic_lib(Program *prog, const char *filename);
+void     fennec_semantic_kernel_lib(Program *prog, const char *filename);
 typedef struct {
     int freestanding; /* no libc prelude; hooks + __fennec_entry */
+    int library;      /* static-library build: exported runtime init/cleanup */
+    int kernel;       /* embedded kernel profile (library only, no runtime services) */
 } GenOptions;
 void     fennec_generate(Program *prog, const char *out_path, const char *filename);
 void     fennec_generate_opts(Program *prog, const char *out_path,
                               const char *filename, GenOptions opts);
+void     fennec_generate_header(Program *prog, const char *header_path,
+                                const char *filename);
+void     fennec_generate_header_opts(Program *prog, const char *header_path,
+                                     const char *filename, GenOptions opts);
 
 /* merge `src` into `dst` (used for multi-file builds) */
 void fennec_program_merge(Program *dst, Program *src);
@@ -259,6 +270,11 @@ void *xmalloc(size_t n);
 void *xrealloc(void *p, size_t n);
 char *xstrdup(const char *s);
 void  fennec_error(int line, int col, const char *filename, const char *fmt, ...);
+
+#include <setjmp.h>
+extern int fennec_error_collect;
+extern int fennec_error_count;
+extern jmp_buf fennec_error_jmp;
 
 #endif /* FENNEC_H */
 

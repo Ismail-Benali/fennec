@@ -683,6 +683,11 @@ static Stmt *parse_statement(P *p) {
         expect_block_open(p);
         s->u.unsafe_blk.body = parse_block(p, &s->u.unsafe_blk.n);
         expect_block_close(p);
+    } else if (match(p, TK_ARENA)) {
+        s = new_stmt(ST_ARENA, t->line);
+        expect_block_open(p);
+        s->u.arena_blk.body = parse_block(p, &s->u.arena_blk.n);
+        expect_block_close(p);
     } else if (match(p, TK_MATCH)) {
         s = parse_match(p, t);
     } else if (match(p, TK_SWITCH)) {
@@ -908,6 +913,34 @@ Program *fennec_parse(Token *tokens, int count, const char *filename) {
                 fennec_error(cur(&p)->line, cur(&p)->col, p.file,
                              "expected 'func' after 'extern'");
             Function *f = parse_func(&p, 1);
+            prog->funcs = (Function **)xrealloc(prog->funcs,
+                                                sizeof(Function *) * (size_t)(prog->nfuncs + 1));
+            prog->funcs[prog->nfuncs++] = f;
+        } else if (check(&p, TK_IDENT) &&
+                   (!strcmp(cur(&p)->text, "section") ||
+                    !strcmp(cur(&p)->text, "interrupt"))) {
+            char *section = NULL;
+            int is_interrupt = 0;
+            while (check(&p, TK_IDENT)) {
+                if (!strcmp(cur(&p)->text, "section")) {
+                    advance(&p);
+                    expect(&p, TK_LPAREN, "'('");
+                    Token *st = expect(&p, TK_STRING, "a section name string");
+                    section = st->text;
+                    expect(&p, TK_RPAREN, "')'");
+                } else if (!strcmp(cur(&p)->text, "interrupt")) {
+                    advance(&p);
+                    is_interrupt = 1;
+                } else {
+                    break;
+                }
+            }
+            if (!check(&p, TK_FUNC))
+                fennec_error(cur(&p)->line, cur(&p)->col, p.file,
+                             "expected 'func' after function attribute");
+            Function *f = parse_func(&p, 0);
+            f->section = section;
+            f->is_interrupt = is_interrupt;
             prog->funcs = (Function **)xrealloc(prog->funcs,
                                                 sizeof(Function *) * (size_t)(prog->nfuncs + 1));
             prog->funcs[prog->nfuncs++] = f;

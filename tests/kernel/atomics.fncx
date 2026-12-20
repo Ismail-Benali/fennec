@@ -1,0 +1,19 @@
+func atomic_bump(ptr<i32> p, i32 delta) -> i32 |>
+    unsafe |> return atomic_add(p, delta) <|
+<|
+
+func atomic_store_val(ptr<i32> p, i32 v) |>
+    unsafe |> atomic_store(p, v) <|
+<|
+
+func atomic_load_val(ptr<i32> p) -> i32 |>
+    unsafe |> return atomic_load(p) <|
+<|
+
+func atomic_swap(ptr<i32> p, i32 v) -> i32 |>
+    unsafe |> return atomic_xchg(p, v) <|
+<|
+
+func atomic_compare(ptr<i32> p, i32 expected, i32 desired) -> i32 |>
+    unsafe |> return atomic_cas(p, expected, desired) <|
+<|

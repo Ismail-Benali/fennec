@@ -17,10 +17,10 @@ alike. Fennec keeps the machine model and removes the worst of them:
 | Header files and forward declarations | Nothing to include for the standard library; functions may be called before they are defined |
 | Silent numeric surprises | `let` infers `int` / `double`; narrowing `double -> int` is a compile error |
 | Strings are glued-on `char *` arrays | `string` is a real type, `+` concatenates, `==` compares contents (not pointers) |
-| Manual `malloc`/`free` bookkeeping | String results are allocated in a small arena freed automatically at exit |
+| Manual `malloc`/`free` bookkeeping | Temporary values use an arena; `arena { ... }` scopes reclaim their allocations, and any remainder is freed at exit |
 | Name clashes with the C library | User functions are emitted as `fn_<name>` |
 | Cryptic errors | Every error is `file:line:col: error: ...` |
-| Braces and boilerplate | Blocks use `|>` … `<|`, semicolons are optional |
+| Braces and boilerplate | Blocks use `|>` ... `<|`, semicolons are optional |
 
 Fennec is **transparent**: the generated C is plain, readable C you can inspect,
 compile with any C compiler, or ship.
@@ -52,7 +52,15 @@ Or let Fennec compile the generated C and run the result in one step:
 ```bash
 fennec run program.fnc             # compiles and runs
 fennec run program.fnc arg1 arg2   # extra arguments go to the program
+fennec check program.fnc           # parse and type-check only (no C output)
 ```
+
+`fennec check` accepts several files and checks each input as its own program;
+it is useful in editor tasks and pre-commit hooks. For editor support, open
+`editors/vscode/` as a VS Code extension folder (or copy it into your VS Code
+extensions directory); it contributes syntax highlighting for `.fnc` and
+`.fncx`, bracket/indent rules and snippets. The extension has no language
+server; pair it with a `fennec check <file>` task for diagnostics.
 
 You can also choose the output file explicitly, or compile several files
 together:
@@ -73,6 +81,196 @@ output = "app.c"
 fennec build            # reads ./fennec.toml
 fennec build path/to/fennec.toml
 ```
+
+## Build a static library for C
+
+A Fennec component can be shipped as a static library plus a C header and
+linked into an existing C project:
+
+```bash
+fennec lib component.fnc -o build/libfoo.a
+```
+
+This writes three files next to the output name:
+
+- `libfoo.c` - the generated C (kept for auditing/reading)
+- `libfoo.h` - the public C header
+- `libfoo.a` - the static archive
+
+The library inputs must not define `main`. Every non-`extern` Fennec function
+is exported with the C symbol `fn_<name>`; the header also declares `F_slice`,
+structs (`F_<Struct>`), enum constants, function-pointer and `Result` typedefs,
+and the optional runtime hooks `fennec_runtime_init()` /
+`fennec_runtime_cleanup()`.
+
+Calling from C into Fennec:
+
+```c
+#include "libfoo.h"
+
+uint16_t crc = fn_proto_crc16(data);
+```
+
+Calling back from Fennec into the C host uses the existing `extern "C"`
+declaration in the Fennec source:
+
+```fennec
+extern "C" func host_note(i32 code) -> i32
+```
+
+The host provides `host_note`; the linker resolves it against the archive.
+Useful flags: `--freestanding` (no libc prelude), `--cc <compiler>`,
+`--ar <archiver>`. See `tests/lib/protocol.fnc` and `tests/lib/host.c` for a
+complete C-host <-> Fennec library example.
+
+Library builds use a minimal runtime: the generated C includes only the headers
+and helpers the component actually uses. Allocation, files, strings, formatted
+output and math are emitted only when referenced, so an allocation-free
+component such as the Modbus or OTA reference library links without libc even
+without `--freestanding`; `--freestanding` also removes the libc prelude.
+`tests/minimal/` builds both components as freestanding libraries, checks the
+generated C for forbidden runtime/libc tokens, and runs C hosts against them.
+
+## Kernel / embedded component profile
+
+For embedded components built as libraries, `--kernel` selects a library-only
+profile with no runtime services and no libc fallback:
+
+```bash
+fennec lib component.fncx -o build/component.a --kernel
+```
+
+`--kernel` implies `--freestanding` and adds these checks:
+
+- `main`, `print`, `printf`, `arg`/`arg_count`, `rand`, `set_allocator`,
+  `set_panic_hook`, `set_output`, file helpers, allocating string/hex/base64
+  helpers, `string +` and math/libm helpers are rejected at compile time;
+- generated C contains no entry point, no `fennec_runtime_init` /
+  `fennec_runtime_cleanup`, and no libc allocation, stdio or formatting helpers;
+- runtime checks call a weak `void fennec_kernel_panic(const char *msg, int32_t line)`
+  hook declared in the public header. The default implementation halts in a
+  loop; a target host may provide a strong replacement.
+
+Atomic builtins, raw `asm`, `volatile`, `arena` scopes and function
+`section`/`interrupt` attributes are available in kernel libraries. The
+allocation-free components `lib/modbus.fncx`, `lib/ota.fncx` and
+`tests/kernel/atomics.fncx` are exercised by the kernel tests in
+`tests/run.ps1` and `tests/kernel_negative/`.
+
+## Safety and audit
+
+`SAFETY.md` states the guarantees of safe Fennec, the `unsafe` and `extern "C"`
+trust boundaries, atomic and asm obligations, runtime checks and failure
+behaviour, the minimal/freestanding/kernel guarantee differences, known
+limitations, and a checklist for auditing emitted C.
+
+## Cross-compile for bare-metal targets
+
+Fennec can compile a program into a bare-metal ELF for a named target:
+
+```bash
+fennec cross app.fnc --target cortex-m3 -o build/app.elf
+fennec cross app.fnc --target riscv32 -o build/app.elf
+```
+
+The command emits freestanding C next to the ELF and builds it with the
+matching cross compiler and the startup/linker/support files in
+`targets/<name>/`:
+
+- `cortex-m3`: `arm-none-eabi-gcc`, Thumb-2 Cortex-M3, FLASH at 0x0 and RAM at
+  0x20000000, UART0 console on the QEMU `lm3s6965evb` machine, semihosting exit
+- `riscv32`: `riscv64-unknown-elf-gcc` with `-march=rv32i -mabi=ilp32`, RAM at
+  0x80000000, NS16550 UART console and SiFive test finisher exit on the QEMU
+  `virt` machine
+
+The target support code provides `putchar` (UART) and
+`fennec_target_exit(int)`. The emitted runtime is minimal and freestanding (no
+libc): includes, type definitions and helpers are emitted only for the features
+the program uses, and the generated code links with `-nostdlib` plus the
+compiler's `libgcc`. A program can drive output with `set_output` and declare
+the target functions as shown in `tests/targets/cross.fnc`. Run the results
+with:
+
+```bash
+qemu-system-arm -M lm3s6965evb -display none -serial stdio -monitor none \
+  -semihosting-config enable=on,target=native -kernel build/app.elf
+qemu-system-riscv32 -M virt -bios none -display none -serial stdio -monitor none \
+  -kernel build/app.elf
+```
+
+`--cc <compiler>` overrides the cross compiler. On Windows the tools come from
+MSYS2 packages `mingw-w64-ucrt-x86_64-arm-none-eabi-gcc`,
+`mingw-w64-ucrt-x86_64-riscv64-unknown-elf-gcc` and
+`mingw-w64-x86_64-qemu`; `tests/run.ps1` adds `C:\msys64\ucrt64\bin` and
+`C:\msys64\mingw64\bin` automatically and skips the QEMU tests when the tools
+are missing.
+
+## Reference component: Modbus RTU/TCP bridge
+
+`lib/modbus.fncx` is an allocation-free Modbus parser, builder and RTU<->TCP
+converter aimed at industrial gateways that bridge legacy serial devices to
+newer TCP clients. It uses only core language features and can be imported
+from Fennec (`import lib.modbus`) or built as a static C library:
+
+```bash
+fennec lib lib/modbus.fncx -o build/modbus.a
+```
+
+API (exported as `fn_modbus_*` in C):
+
+- `modbus_crc16(slice<u8> data) -> u16`: CRC-16/MODBUS (poly 0xA001, init
+  0xFFFF)
+- `modbus_rtu_parse(slice<u8> frame) -> Result<ModbusRtu, ModbusError>`:
+  validates length, CRC, address (0..247) and function code (not 0/128);
+  `data` is a view into the input frame (no copy)
+- `modbus_tcp_parse(slice<u8> frame) -> Result<ModbusTcp, ModbusError>`:
+  validates protocol id 0 and that the MBAP length matches the frame
+- `modbus_rtu_build(address, function, data, out) -> Result<i32, ModbusError>`:
+  writes an RTU frame (with CRC) into `out`
+- `modbus_rtu_to_tcp(rtu, transaction, out) -> Result<i32, ModbusError>`
+- `modbus_tcp_to_rtu(tcp, out) -> Result<i32, ModbusError>`
+
+All output writes go through bounds-checked slices; a too-small `out` returns
+`Err(ModbusError.NoSpace)` and nothing is allocated. The C header exposes the
+result structs (`ok`, `val`, `err`) and enum constants `F_ModbusError_*`; see
+`tests/cases/modbus.fnc` for a Fennec example.
+
+`tests/modbus/fuzz.c` links the library with a deterministic xorshift fuzzer
+that generates valid and mutated RTU/TCP frames, checks accepted-frame
+invariants against an independent C CRC implementation, verifies RTU<->TCP
+round-trips, tiny output buffers and random byte buffers. `tests/run.ps1` runs
+200,000 iterations as `modbus_fuzz`; for a longer campaign build the harness
+(as in the test script) and run `fuzz.exe 2000000`.
+
+## Reference component: OTA/config TLV manifest
+
+`lib/ota.fncx` is a second allocation-free component: a small binary manifest
+format for OTA metadata or device configuration. Layout (little-endian):
+16-byte header (magic `FOTA`, u16 version = 1, u16 flags, u32 payload_len,
+u32 crc32 over payload) followed by TLV entries (u16 kind, u16 length, value).
+All buffer access is checked; returned slices view the input and nothing is
+allocated.
+
+API (exported as `fn_ota_*` in C):
+
+- `ota_u16le` / `ota_u32le`: little-endian readers
+- `ota_crc32`: CRC-32/ISO-HDLC (poly 0xEDB88320, init/final xor 0xFFFFFFFF)
+- `ota_parse(frame) -> Result<OtaManifest, OtaError>`: validates magic,
+  version 1, exact payload length and CRC
+- `ota_entry_at(payload, offset) -> Result<OtaEntry, OtaError>`: reads one
+  TLV entry (`kind`, `value`, `next`); `NotFound` at the end
+- `ota_validate(payload) -> Result<i32, OtaError>`: checks all TLV entries and
+  returns their count
+- `ota_find(payload, kind) -> Result<OtaEntry, OtaError>`: first entry of a kind
+- `ota_value_u8/u16/u32(value)`: exact-width little-endian value readers
+- `ota_tlv_write(kind, value, out)` and `ota_build(version, flags, payload, out)`:
+  builders with `NoSpace` / `BadValue` / `BadVersion` errors
+
+`tests/ota/fuzz.c` is a deterministic harness that checks CRC vectors,
+build/parse/validate/walk/find/value round-trips against an independent C TLV
+walker and CRC-32, header mutations, truncations, random frames and invalid
+TLV payloads. `tests/run.ps1` runs 200,000 iterations as `ota_fuzz`, and
+`tests/cases/ota.fnc` shows a Fennec caller.
 
 Run both test suites with one command (Windows, PowerShell):
 
@@ -349,14 +547,20 @@ other import is a Fennec module: the compiler loads it recursively, before the
 importing file, and a module is loaded only once.
 
 ```fennec
-import mathx            // mathx.fnc next to this file
-import "lib/util"       // lib/util.fnc
+import mathx            // mathx.fncx, then mathx.fnc next to this file
+import "lib/util"       // lib/util.fncx, then lib/util.fnc
 import "lib/util.fnc"   // same file, written out
 ```
 
-Dotted names map to directories (`import lib.util` reads `lib/util.fnc`).
-Imports resolve relative to the importing file first, then the working
-directory.
+Dotted names map to directories (`import lib.util` looks for `lib/util.fncx`,
+then `lib/util.fnc`). Imports resolve relative to the importing file first,
+then the working directory. For each candidate location the compiler tries
+the `.fncx` extension before `.fnc`.
+
+A `.fncx` file is a module-only Fennec source file: it is compiled and merged
+exactly like a `.fnc` module, but it must not define `main`. A program whose
+top-level input is a `.fncx` file with `main`, or that imports such a file, is
+rejected by the compiler.
 
 ### Calling C
 
@@ -412,6 +616,68 @@ adds the C `volatile` qualifier, both useful when talking to hardware or C
 libraries. A field may also be read or written through a pointer to a struct
 (`b.len` where `b: ptr<Buffer>`); this is null-checked and needs no `unsafe`.
 
+### Atomics, asm, interrupts and arena scopes
+
+Raw atomics use GCC/Clang atomic builtins and require `unsafe`; all operations
+are sequentially consistent (`__ATOMIC_SEQ_CST`):
+
+```fennec
+unsafe |>
+    atomic_store(p, 10)
+    let old: i32 = atomic_add(p, 1)       // fetch-add, returns old value
+    let prev: i32 = atomic_cas(p, 11, 20) // compare-and-swap, returns observed value
+<|
+```
+
+The builtins are `atomic_load(p)`, `atomic_store(p, v)`, `atomic_xchg(p, v)`,
+`atomic_add/sub/or/and/xor(p, v)`, `atomic_cas(p, expected, desired)` and
+`atomic_fence()`. They operate on 8/16/32/64-bit integers, `bool`, or pointers;
+add/sub/bitwise forms require an integer target. No C11 `<stdatomic.h>` type is
+required in Fennec source.
+
+`asm` takes a template string literal and, optionally, clobber constraints and
+one output/input operand pair:
+
+```fennec
+unsafe |>
+    let r: i32 = asm("mov %1, %0", "=r", &out, "r", value, "cc, memory")
+<|
+```
+
+Forms are `asm(template)`, `asm(template, clobbers)`, or
+`asm(template, out_constraint, out_ptr, in_constraint, in_value [, clobbers])`.
+Output constraints start with `=` or `+`; `%0` is the output and `%1` is the
+input. Clobber strings are comma-separated names such as `"cc, memory"`.
+
+Function attributes are placed before `func`:
+
+```fennec
+section(".isr_vectors") interrupt func uart_isr() |>
+    ...
+<|
+
+func fatal() -> noreturn |>
+    ...
+<|
+```
+
+`section("name")` places the generated function in that linker section;
+`interrupt` adds the compiler's interrupt attribute on ARM/RISC-V targets (it is
+a no-op on hosted x86). Both are rejected on `main` and `extern` functions.
+
+`arena { ... }` records the allocation-arena mark on entry and releases all
+allocations made in the block when it exits, including early `return` paths:
+
+```fennec
+arena |>
+    let line: string = "temporary" + " value"
+    print("%s\n", line)
+<|
+```
+
+Do not retain slices, pointers or strings obtained from an `arena` block after
+the block exits unless they point to storage allocated outside it.
+
 ### Function pointers
 
 `fn(T1, T2) -> R` is a function-pointer type (`fn() -> R` takes no arguments,
@@ -446,6 +712,25 @@ built on `malloc`/`realloc` through `extern "C"`. Import it with `import lib.str
 `i64`) with `map_new`, `map_set`, `map_get`, `map_has` and `map_free`;
 keys are stored by reference and must outlive the map. Import it with `import lib.map`.
 
+`lib/hex.fncx` is a module-only helper module (`import lib.hex`) with
+`hex_nibble(u8) -> i64` (digit value, or `-1`), `hex_digit(i64) -> string`
+(one lowercase digit), `hex_byte(u8) -> string` (two digits) and
+`hex_value(string) -> i64` (parse a hex number, or `-1` on a bad digit).
+
+`lib/ring.fnc` is an allocation-free fixed-capacity 256-byte ring buffer
+(`ByteRing`) with `ring_new`, `ring_len`, `ring_free`, `ring_clear`,
+`ring_push`, `ring_pop` and `ring_peek`; it is suitable for kernel and
+freestanding builds.
+
+`lib/vec.fnc` provides `I64Vec` (`vec_push`, `vec_get`, `vec_set`, `vec_pop`,
+`vec_clear`, `vec_free`); `lib/string.fnc` provides growable `String`
+(`string_from`, `string_push`, `string_push_str`, `string_cstr`, ...);
+`lib/path.fnc` provides `path_basename`, `path_dirname`, `path_extension` and
+`path_join`; `lib/io.fnc` wraps text file helpers (`io_read`, `io_write`,
+`io_exists`, `io_append`). Modules that allocate (`str`, `map`, `vec`,
+`string`, `path`) use `extern "C"` allocation and are not kernel-profile
+components themselves.
+
 ### Built-in functions
 
 `len(x)`, `abs(x)`, `rand()` and the math functions `sqrt`, `sin`, `cos`, `tan`,
@@ -473,15 +758,15 @@ dereference.
 
 ```
 source .fnc
-   │  fennec_lexer.c      tokens with line/column
-   ▼
+  |  fennec_lexer.c      tokens with line/column
+  v
  tokens
-   │  fennec_parser.c     recursive-descent parser
-   ▼
+  |  fennec_parser.c     recursive-descent parser
+  v
  AST
-   │  fennec_codegen.c    type checking + C emission
-   ▼
- C source  ──gcc──►  native binary
+  |  fennec_codegen.c    type checking + C emission
+  v
+ C source  --gcc-->  native binary
 ```
 
 Type checking is a separate pass (`fennec_semantic.c`); the code generator only
@@ -496,12 +781,22 @@ emits C from the already-checked AST.
 | `fennec_parser.c` | Parser producing the AST |
 | `fennec_semantic.c` | Type checker: scopes, types, assignability, reserved names |
 | `fennec_codegen.c` | C code generator (from the checked AST) |
-| `fennec_compiler.c` | Command-line driver, module loading, multi-file merge, `build`/`run`/`test` |
+| `fennec_compiler.c` | Command-line driver, module loading, multi-file merge, `build`/`check`/`run`/`test`/`lib`/`cross` |
 | `fennec_spec.md` | Language specification (Core 1.0, frozen) |
+| `SAFETY.md` | Safety guarantees, trust boundaries and C audit guide |
+| `editors/vscode/` | VS Code syntax highlighting, language configuration and snippets |
 | `selfhost/lexer.fnc` | Fennec-written lexer (start of the self-hosted compiler) |
-| `lib/` | Fennec standard-library modules (`str.fnc`, `map.fnc`) |
+| `lib/` | Fennec standard-library modules (`str.fnc`, `map.fnc`, `vec.fnc`, `string.fnc`, `path.fnc`, `io.fnc`, `ring.fnc`, `hex.fncx`, ...) and the reference `modbus.fncx` / `ota.fncx` components |
 | `test.fnc`, `examples/` | Sample programs |
+| `targets/` | Bare-metal startup, linker scripts and UART/exit support per target |
 | `tests/cases/` | Golden tests (compile + run + compare output) |
+| `tests/lib/` | Static-library component + C host link test |
+| `tests/minimal/` | Allocation-free freestanding library checks and C hosts |
+| `tests/modbus/` | Deterministic Modbus RTU/TCP fuzz harness |
+| `tests/ota/` | Deterministic OTA/config TLV fuzz harness |
+| `tests/targets/` | Bare-metal cross-compile + QEMU test program |
+| `tests/kernel/` | Kernel-profile library + C host tests (Modbus, OTA, atomics) |
+| `tests/kernel_negative/` | Features rejected by `fennec lib --kernel` |
 | `tests/negative/` | Programs that must be rejected (or abort at run time) |
 
 ## Status
@@ -516,16 +811,30 @@ Fennec is an early but usable language. Implemented and tested:
 - `defer` for cleanup on every exit path
 - `Result<T, E>` with `Ok`, `Err`, `?`, `.ok`/`.val`/`.err`, and `Ok(v)`/`Err(e)`
   match patterns
-- hex/base64/ord/chr helpers and an arena allocator
+- hex/base64/ord/chr helpers and an arena allocator with scope-based
+  reclamation (`arena { ... }`) in addition to exit cleanup
+- scoped arena blocks, `volatile`, `noreturn` return types and the raw
+  `asm`/atomic builtins inside `unsafe`
+- function attributes `section("name")` and `interrupt` for bare-metal
+  vector tables and ISR placement
+- kernel-profile libraries (`fennec lib --kernel`) with no runtime services,
+  no libc fallback, and a weak `fennec_kernel_panic` hook
+- `fennec check` for parse/type-check-only editor and CI workflows, plus a
+  VS Code grammar/snippet extension in `editors/vscode/`
+- allocation-free `lib/ring.fnc` and additional standard modules (`vec`,
+  `string`, `path`, `io`) alongside `str`, `map` and `hex`
 - multiple source files via `-o` or `fennec.toml` (`fennec build`)
-- recursive module imports (`import lib.util`, `import "lib/util"`)
+- recursive module imports (`import lib.util`, `import "lib/util"`), with
+  module-only `.fncx` files preferred over `.fnc` and forbidden from defining
+  `main`
 - C interop with `extern "C" func ...`, including variadic externs
 - raw pointers `ptr<T>` with mandatory `unsafe`, `null`, pointer arithmetic,
   pointer indexing and pointer casts
 - `sizeof`/`offsetof`, packed structs and `volatile`
 - read-only, bounds-checked string indexing (`s[i]` returns `u8`) and the 
   raw `as string` cast from a pointer inside `unsafe`
-- standard library modules `lib/str.fnc` (`Buffer`) and `lib/map.fnc` (`Map`)
+- standard library modules `lib/str.fnc` (`Buffer`), `lib/map.fnc` (`Map`) and
+  `lib/hex.fncx` (module-only hex helpers)
 - bitwise operators and explicit `as` casts
 - `switch` on integers/enums with constant `case` values and an optional `else`, plus `break`/`continue`
 - top-level `const NAME: Type = expr;` constants (constant expressions only)
@@ -534,17 +843,36 @@ Fennec is an early but usable language. Implemented and tested:
 - struct literals must initialise every field
 - checked division, shifts, signed overflow (`+`/`-`/`*`/unary `-`) and null dereferences instead of C undefined behaviour
 - file helpers (`read_file`, `write_file`, binary `read_bytes`, `write_bytes`) and command-line arguments
-- a unified driver: `fennec run`, `fennec test`, `fennec build`
+- static library builds for C: `fennec lib` emits `libfoo.c`, `libfoo.h` and
+  `libfoo.a`, with `fn_<name>` exports, `extern "C"` callbacks and an optional
+  `fennec_set_panic_hook`
+- selective minimal runtime for `--freestanding` and library builds: only
+  referenced includes, types and helpers are emitted; allocation-free components
+  have no libc or allocation fallback, and minimal libraries never emit an entry
+  point or pull in `main`
+- bare-metal cross-compilation: `fennec cross --target cortex-m3|riscv32`
+  builds a freestanding ELF with target startup, UART console and QEMU exit
+- reference Modbus RTU/TCP component `lib/modbus.fncx`: allocation-free parse,
+  build and RTU<->TCP conversion, fuzzed deterministically through its C API
+- reference OTA/config TLV component `lib/ota.fncx`: allocation-free manifest
+  and TLV parse/validate/find/build with CRC-32, plus a deterministic fuzzer
+- a unified driver: `fennec run`, `fennec check`, `fennec test`, `fennec build`,
+  `fennec lib`, `fennec cross`
 
-Test suites: `tests/run.ps1` (32 golden outputs) and `tests/negative.ps1`
-(24 rejections + 8 run-time checks), or `fennec test`.
+Test suites: `tests/run.ps1` (47 golden outputs, 1 static-library link test,
+2 fuzz tests, 2 bare-metal QEMU targets when the cross tools are installed,
+2 minimal freestanding library tests and 3 kernel-profile library tests) and
+`tests/negative.ps1` (34 rejected programs, 8 run-time checks and 10
+kernel-profile rejections), or `fennec test`. Current baseline: 57 positive
+checks and 52 negative checks passing.
 
 Still planned:
 
-- `Result<T, E>` with struct/array payloads (currently scalar/slice/enum only)
 - richer patterns (struct/array destructuring, nested patterns)
-- scope-based arena reclamation (today the arena is released at exit)
-- a richer standard library (`String`, dynamic arrays) on top of `Buffer`
+- a richer standard library (`String`, dynamic arrays and collections beyond
+  the current fixed `Buffer`/`Map`/`I64Vec`/`String` modules)
+- additional `asm` operand shapes (the current form supports one output and
+  one input) and target-specific constraint validation
 - a self-hosted compiler: the Fennec-written lexer lives in
   `selfhost/lexer.fnc` (tokens with positions, comments, literals, operators);
   next come parser, semantic pass and code generator, then bootstrap with the

@@ -1,0 +1,2 @@
+load=1
+add=10 or=15 xor=31 xchg=28 cas1=20 cas2=30 final=0

@@ -101,6 +101,7 @@ static TokenType keyword_type(const char *s) {
     if (!strcmp(s, "ptr"))      return TK_PTR;
     if (!strcmp(s, "fn"))       return TK_FN;
     if (!strcmp(s, "unsafe"))   return TK_UNSAFE;
+    if (!strcmp(s, "arena"))    return TK_ARENA;
     if (!strcmp(s, "packed"))   return TK_PACKED;
     if (!strcmp(s, "sizeof"))   return TK_SIZEOF;
     if (!strcmp(s, "offsetof")) return TK_OFFSETOF;
@@ -144,7 +145,7 @@ static Token lex_number(int line, int col) {
         memcpy(tmp, g_src + start, (size_t)(g_pos - start));
         tmp[g_pos - start] = '\0';
         Token t = make_token(TK_INT, line, col);
-        t.ival = strtol(tmp, NULL, 16);
+        t.ival = strtoll(tmp, NULL, 16);
         free(tmp);
         return t;
     }
@@ -170,7 +171,7 @@ static Token lex_number(int line, int col) {
 
     Token t = make_token(is_float ? TK_DOUBLE : TK_INT, line, col);
     if (is_float) t.dval = strtod(tmp, NULL);
-    else          t.ival = strtol(tmp, NULL, 10);
+    else          t.ival = strtoll(tmp, NULL, 10);
     free(tmp);
     return t;
 }

@@ -1,0 +1,2 @@
+func readme() -> string |> return read_file("x") <|
+

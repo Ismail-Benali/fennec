@@ -1,0 +1,47 @@
+{
+  "Function": {
+    "prefix": "func",
+    "body": ["func ${1:name}(${2}) -> ${3:void} |>", "    $0", "<|"],
+    "description": "Fennec function"
+  },
+  "Extern C function": {
+    "prefix": "extern",
+    "body": "extern \"C\" func ${1:name}(${2}) -> ${3:void};",
+    "description": "Declare a C function"
+  },
+  "Result function": {
+    "prefix": "funcresult",
+    "body": ["func ${1:name}(${2}) -> Result<${3:i32}, ${4:i32}> |>", "    $0", "<|"],
+    "description": "Function returning Result"
+  },
+  "Struct": {
+    "prefix": "struct",
+    "body": ["struct ${1:Name} |>", "    ${2:field}: ${3:i32}", "<|"],
+    "description": "Struct definition"
+  },
+  "Enum": {
+    "prefix": "enum",
+    "body": ["enum ${1:Name} |>", "    ${2:First}", "<|"],
+    "description": "Enum definition"
+  },
+  "Unsafe block": {
+    "prefix": "unsafe",
+    "body": ["unsafe |>", "    $0", "<|"],
+    "description": "Explicit unsafe block"
+  },
+  "Arena scope": {
+    "prefix": "arena",
+    "body": ["arena |>", "    $0", "<|"],
+    "description": "Scoped arena reclamation block"
+  },
+  "ISR function": {
+    "prefix": "isr",
+    "body": ["section(\"${1:.isr_vectors}\") interrupt func ${2:isr_name}() |>", "    $0", "<|"],
+    "description": "Interrupt service routine in a section"
+  },
+  "Atomic add": {
+    "prefix": "atomic_add",
+    "body": "atomic_add(${1:ptr}, ${2:value})",
+    "description": "Atomic fetch-add (sequential consistency)"
+  }
+}

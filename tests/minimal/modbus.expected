@@ -1,0 +1,5 @@
+build ok=1 len=8 err=0
+rtu ok=1 addr=1 fn=3 dlen=4 crc=2692 err=0
+tcp ok=1 len=12 err=0 bytes=123400000006010300000001
+parse ok=1 tid=4660 unit=1 fn=3 dlen=4 err=0
+small ok=0 err=6

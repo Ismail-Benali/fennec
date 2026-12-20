@@ -1,0 +1,5 @@
+hello fennec (12)
+3 40 0 pop=5
+join=dir/sub/file.txt
+base=c.fnc dir=a/b ext=fnc
+io=1 one two

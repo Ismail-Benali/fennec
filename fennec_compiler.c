@@ -40,6 +40,10 @@ char *xstrdup(const char *s) {
     return p;
 }
 
+int fennec_error_collect = 0;
+int fennec_error_count = 0;
+jmp_buf fennec_error_jmp;
+
 void fennec_error(int line, int col, const char *filename, const char *fmt, ...) {
     fflush(stdout);
     fprintf(stderr, "%s:%d:%d: error: ", filename, line, col);
@@ -48,6 +52,10 @@ void fennec_error(int line, int col, const char *filename, const char *fmt, ...)
     vfprintf(stderr, fmt, ap);
     va_end(ap);
     fputc('\n', stderr);
+    if (fennec_error_collect) {
+        fennec_error_count++;
+        longjmp(fennec_error_jmp, 1);
+    }
     exit(1);
 }
 
@@ -262,28 +270,50 @@ static int is_c_header(const char *im) {
     return ends_with(im, ".h") || ends_with(im, ".H");
 }
 
-static char *module_path(const char *im) {
+/* Build the path stem for `im`: dotted names become directories and an
+   explicit .fncx/.fnc suffix is kept as written. */
+static char *module_stem(const char *im) {
     size_t l = strlen(im);
     char *p;
-    if (ends_with(im, ".fnc")) return xstrdup(im);
+    if (ends_with(im, ".fncx") || ends_with(im, ".fnc")) return xstrdup(im);
+    p = (char *)xmalloc(l + 1);
     if (strchr(im, '/') || strchr(im, '\\')) {
-        p = (char *)xmalloc(l + 5);
-        memcpy(p, im, l);
-        memcpy(p + l, ".fnc", 5);
+        memcpy(p, im, l + 1);
         return p;
     }
-    p = (char *)xmalloc(l + 5);
     for (size_t i = 0; i < l; i++) p[i] = (im[i] == '.') ? '/' : im[i];
-    memcpy(p + l, ".fnc", 5);
+    p[l] = '\0';
     return p;
 }
 
-static char *resolve_module(const char *im, const char *cur_file) {
-    char *rel = module_path(im);
-    char *base = dir_of(cur_file);
-    char *p = join_path(base, rel);
+static char *try_module_file(const char *name, const char *base) {
+    char *p = join_path(base, name);
     if (file_exists(p)) return p;
-    if (file_exists(rel)) return rel;
+    if (file_exists(name)) return xstrdup(name);
+    return NULL;
+}
+
+static char *resolve_module(const char *im, const char *cur_file) {
+    char *stem = module_stem(im);
+    char *base = dir_of(cur_file);
+    char *found = NULL;
+
+    if (ends_with(stem, ".fncx") || ends_with(stem, ".fnc")) {
+        found = try_module_file(stem, base);
+    } else {
+        /* Prefer a module-only .fncx file, then a regular .fnc file. */
+        size_t n = strlen(stem);
+        char *cand = (char *)xmalloc(n + 6);
+        memcpy(cand, stem, n);
+        memcpy(cand + n, ".fncx", 6);
+        found = try_module_file(cand, base);
+        if (!found) {
+            memcpy(cand + n, ".fnc", 5);
+            found = try_module_file(cand, base);
+        }
+    }
+
+    if (found) return found;
     fprintf(stderr, "fennec: cannot find module '%s' (imported from %s)\n", im, cur_file);
     exit(1);
 }
@@ -304,6 +334,16 @@ static void load_program(const char *path, Program *all, char ***visited, int *n
     visited_add(visited, nv, path);
 
     Program *p = compile_one(path);
+    if (ends_with(path, ".fncx")) {
+        for (int i = 0; i < p->nfuncs; i++) {
+            if (p->funcs[i]->is_main) {
+                fprintf(stderr,
+                        "fennec: %s:%d: error: a .fncx module must not define main\n",
+                        path, p->funcs[i]->line);
+                exit(1);
+            }
+        }
+    }
     for (int i = 0; i < p->nimports; i++) {
         if (is_c_header(p->imports[i])) continue;
         char *rp = resolve_module(p->imports[i], path);
@@ -320,9 +360,12 @@ static void usage(const char *argv0) {
     fprintf(stderr,
             "Fennec compiler\n"
             "usage: %s <input.fnc> [more.fnc ...] [-o output.c]\n"
+            "       %s lib <input.fnc> [more.fnc ...] [-o libfoo.a] [--freestanding] [--kernel]\n"
+            "       %s cross <input.fnc> --target <cortex-m3|riscv32> [-o out.elf] [--cc compiler]\n"
             "       %s build [fennec.toml]\n"
+            "       %s check <input.fnc> [more.fnc ...]\n"
             "       %s run <input.fnc> [args...]\n"
-            "       %s test [tests-dir]\n", argv0, argv0, argv0, argv0);
+            "       %s test [tests-dir]\n", argv0, argv0, argv0, argv0, argv0, argv0, argv0);
 }
 
 static char *find_executable(const char *name) {
@@ -482,7 +525,9 @@ static int cmd_build(int argc, char **argv) {
     fennec_semantic(prog, inputs[0]);
     int fs = toml_bool_key(text, "freestanding");
     GenOptions gopts;
+    memset(&gopts, 0, sizeof(gopts));
     gopts.freestanding = fs;
+    gopts.library = 0;
     fennec_generate_opts(prog, output, inputs[0], gopts);
 
     char *ccname = toml_string_key(text, "cc");
@@ -541,11 +586,262 @@ static int cmd_build(int argc, char **argv) {
     return 0;
 }
 
+static int cmd_lib(int argc, char **argv) {
+    char **inputs = (char **)xmalloc(sizeof(char *) * (size_t)argc);
+    int ninput = 0;
+    const char *output = NULL;
+    const char *ccname = NULL;
+    const char *arname = NULL;
+    int freestanding = 0;
+    int kernel = 0;
+
+    for (int i = 2; i < argc; i++) {
+        if (!strcmp(argv[i], "--freestanding")) {
+            freestanding = 1;
+        } else if (!strcmp(argv[i], "--kernel")) {
+            kernel = 1;
+            freestanding = 1;
+        } else if (!strcmp(argv[i], "-o")) {
+            if (i + 1 >= argc) {
+                fprintf(stderr, "fennec: -o needs a file name\n");
+                return 2;
+            }
+            output = argv[++i];
+        } else if (!strcmp(argv[i], "--cc")) {
+            if (i + 1 >= argc) {
+                fprintf(stderr, "fennec: --cc needs a compiler name\n");
+                return 2;
+            }
+            ccname = argv[++i];
+        } else if (!strcmp(argv[i], "--ar")) {
+            if (i + 1 >= argc) {
+                fprintf(stderr, "fennec: --ar needs an archiver name\n");
+                return 2;
+            }
+            arname = argv[++i];
+        } else if (argv[i][0] == '-') {
+            fprintf(stderr, "fennec: unknown option '%s'\n", argv[i]);
+            return 2;
+        } else {
+            inputs[ninput++] = argv[i];
+        }
+    }
+    if (ninput == 0) { usage(argv[0]); return 2; }
+
+    char *lib;
+    if (output) {
+        if (ends_with(output, ".a")) {
+            lib = xstrdup(output);
+        } else {
+            size_t l = strlen(output);
+            lib = (char *)xmalloc(l + 3);
+            memcpy(lib, output, l);
+            memcpy(lib + l, ".a", 3);
+        }
+    } else {
+        lib = with_ext(inputs[0], ".a");
+    }
+    char *cpath = with_ext(lib, ".c");
+    char *hpath = with_ext(lib, ".h");
+    char *opath = with_ext(lib, ".o");
+
+    Program *prog = compile_inputs(inputs, ninput);
+    for (int i = 0; i < prog->nfuncs; i++) {
+        if (prog->funcs[i]->is_main) {
+            fprintf(stderr, "fennec: a library must not define main (%s)\n",
+                    prog->funcs[i]->filename ? prog->funcs[i]->filename : inputs[0]);
+            return 1;
+        }
+    }
+    if (kernel)
+        fennec_semantic_kernel_lib(prog, inputs[0]);
+    else
+        fennec_semantic_lib(prog, inputs[0]);
+
+    GenOptions gopts;
+    memset(&gopts, 0, sizeof(gopts));
+    gopts.freestanding = freestanding;
+    gopts.library = 1;
+    gopts.kernel = kernel;
+    fennec_generate_opts(prog, cpath, inputs[0], gopts);
+    fennec_generate_header_opts(prog, hpath, inputs[0], gopts);
+
+    char *cc = find_executable(ccname ? ccname : "gcc");
+    if (!cc) {
+        fprintf(stderr, "fennec: C compiler '%s' not found\n", ccname ? ccname : "gcc");
+        return 1;
+    }
+    char *ar = find_executable(arname ? arname : "ar");
+    if (!ar) {
+        fprintf(stderr, "fennec: archiver '%s' not found\n", arname ? arname : "ar");
+        return 1;
+    }
+
+    char *od = dir_of(lib);
+    const char *tmpdir = od[0] ? od : ".";
+    char cmd[8192];
+    snprintf(cmd, sizeof(cmd), "\"%s\" -std=c11 -O2%s -c \"%s\" -o \"%s\"",
+             cc, freestanding ? " -ffreestanding" : "", cpath, opath);
+    if (run_cmd_tmp(tmpdir, cmd) != 0) {
+        fprintf(stderr, "fennec: C compilation failed\n");
+        return 1;
+    }
+    snprintf(cmd, sizeof(cmd), "\"%s\" rcs \"%s\" \"%s\"", ar, lib, opath);
+    if (run_cmd_tmp(tmpdir, cmd) != 0) {
+        fprintf(stderr, "fennec: archiving failed\n");
+        return 1;
+    }
+    remove(opath);
+    printf("fennec: built %s (%s)\n", lib, hpath);
+    return 0;
+}
+
+typedef struct {
+    const char *name;
+    const char *cc;
+    const char *archflags;
+} CrossTarget;
+
+static const CrossTarget cross_targets[] = {
+    { "cortex-m3", "arm-none-eabi-gcc", "-mthumb -mcpu=cortex-m3" },
+    { "riscv32", "riscv64-unknown-elf-gcc", "-march=rv32i -mabi=ilp32" },
+    { NULL, NULL, NULL }
+};
+
+static int cmd_cross(int argc, char **argv) {
+    char **inputs = (char **)xmalloc(sizeof(char *) * (size_t)argc);
+    int ninput = 0;
+    const char *targetname = NULL;
+    const char *ccname = NULL;
+    const char *output = NULL;
+
+    for (int i = 2; i < argc; i++) {
+        if (!strcmp(argv[i], "--target")) {
+            if (i + 1 >= argc) {
+                fprintf(stderr, "fennec: --target needs a target name\n");
+                return 2;
+            }
+            targetname = argv[++i];
+        } else if (!strcmp(argv[i], "--cc")) {
+            if (i + 1 >= argc) {
+                fprintf(stderr, "fennec: --cc needs a compiler name\n");
+                return 2;
+            }
+            ccname = argv[++i];
+        } else if (!strcmp(argv[i], "-o")) {
+            if (i + 1 >= argc) {
+                fprintf(stderr, "fennec: -o needs a file name\n");
+                return 2;
+            }
+            output = argv[++i];
+        } else if (argv[i][0] == '-') {
+            fprintf(stderr, "fennec: unknown option '%s'\n", argv[i]);
+            return 2;
+        } else {
+            inputs[ninput++] = argv[i];
+        }
+    }
+    if (ninput == 0) {
+        usage(argv[0]);
+        return 2;
+    }
+    if (!targetname) {
+        fprintf(stderr, "fennec: cross needs --target <cortex-m3|riscv32>\n");
+        return 2;
+    }
+    const CrossTarget *t = NULL;
+    for (int i = 0; cross_targets[i].name; i++)
+        if (!strcmp(cross_targets[i].name, targetname)) t = &cross_targets[i];
+    if (!t) {
+        fprintf(stderr, "fennec: unknown target '%s' (available: cortex-m3, riscv32)\n",
+                targetname);
+        return 2;
+    }
+
+    char tdir[1024];
+    int found = 0;
+    char *exed = dir_of(argv[0]);
+    if (exed[0]) {
+        snprintf(tdir, sizeof(tdir), "%.900stargets/%s", exed, targetname);
+        char probe[2048];
+        snprintf(probe, sizeof(probe), "%s/link.ld", tdir);
+        if (file_exists(probe)) found = 1;
+    }
+    if (!found) {
+        snprintf(tdir, sizeof(tdir), "targets/%s", targetname);
+        char probe[2048];
+        snprintf(probe, sizeof(probe), "%s/link.ld", tdir);
+        if (file_exists(probe)) found = 1;
+    }
+    if (!found) {
+        fprintf(stderr, "fennec: target support directory for '%s' not found (expected targets/%s/)\n",
+                targetname, targetname);
+        return 1;
+    }
+
+    char *elf = output ? xstrdup(output) : with_ext(inputs[0], ".elf");
+    char *cpath = with_ext(elf, ".c");
+
+    Program *prog = compile_inputs(inputs, ninput);
+    fennec_semantic(prog, inputs[0]);
+    GenOptions gopts;
+    memset(&gopts, 0, sizeof(gopts));
+    gopts.freestanding = 1;
+    gopts.library = 0;
+    fennec_generate_opts(prog, cpath, inputs[0], gopts);
+
+    char *cc = find_executable(ccname ? ccname : t->cc);
+    if (!cc) {
+        fprintf(stderr, "fennec: C compiler '%s' not found\n", ccname ? ccname : t->cc);
+        return 1;
+    }
+
+    char cmd[8192];
+    snprintf(cmd, sizeof(cmd),
+             "\"%s\" -std=c11 -O2 -ffreestanding -nostdlib -ffunction-sections -fdata-sections %s "
+             "-Wl,--gc-sections -Wl,--no-warn-rwx-segments -Wl,-T,\"%s/link.ld\" -o \"%s\" \"%s\" \"%s/startup.S\" \"%s/support.c\" -lgcc",
+             cc, t->archflags, tdir, elf, cpath, tdir, tdir);
+    char *od = dir_of(elf);
+    if (run_cmd_tmp(od[0] ? od : ".", cmd) != 0) {
+        fprintf(stderr, "fennec: cross compilation failed\n");
+        return 1;
+    }
+    printf("fennec: built %s (target %s)\n", elf, targetname);
+    return 0;
+}
+
+static int cmd_check(int argc, char **argv) {
+    char **inputs = (char **)xmalloc(sizeof(char *) * (size_t)argc);
+    int ninput = 0;
+    for (int i = 2; i < argc; i++) {
+        if (argv[i][0] == '-') {
+            fprintf(stderr, "fennec: unknown option '%s'\n", argv[i]);
+            return 2;
+        }
+        inputs[ninput++] = argv[i];
+    }
+    if (ninput == 0) { usage(argv[0]); return 2; }
+    for (int i = 0; i < ninput; i++) {
+        char *one[1];
+        one[0] = inputs[i];
+        Program *prog = compile_inputs(one, 1);
+        fennec_semantic(prog, inputs[i]);
+    }
+    printf("fennec: check ok (%d file%s)\n", ninput, ninput == 1 ? "" : "s");
+    return 0;
+}
+
 int main(int argc, char **argv) {
     if (argc < 2) {
         usage(argv[0]);
         return 2;
     }
+    if (!strcmp(argv[1], "check"))
+        return cmd_check(argc, argv);
+    if (!strcmp(argv[1], "lib"))
+        return cmd_lib(argc, argv);
+    if (!strcmp(argv[1], "cross"))
+        return cmd_cross(argc, argv);
     if (!strcmp(argv[1], "build"))
         return cmd_build(argc, argv);
     if (!strcmp(argv[1], "run"))
@@ -597,7 +893,9 @@ int main(int argc, char **argv) {
     Program *prog = compile_inputs(inputs, ninput);
     fennec_semantic(prog, inputs[0]);
     GenOptions gopts;
+    memset(&gopts, 0, sizeof(gopts));
     gopts.freestanding = freestanding;
+    gopts.library = 0;
     fennec_generate_opts(prog, out, inputs[0], gopts);
 
     printf("fennec: %s -> %s%s\n", inputs[0], out,

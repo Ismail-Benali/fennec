@@ -1,0 +1,1 @@
+modbus fuzz ok iterations=200000 rtu_ok=94728 rtu_err=141953 tcp_ok=60061 tcp_err=89486 conversions=154789

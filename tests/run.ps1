@@ -68,6 +68,293 @@ Get-ChildItem -LiteralPath (Join-Path $root "cases") -Filter *.fnc | Sort-Object
     }
 }
 
+# Static library build + C header + C-host <-> Fennec round trip.
+$libsrc = Join-Path $root "lib\protocol.fnc"
+$libhost = Join-Path $root "lib\host.c"
+$libexpectedFile = Join-Path $root "lib\host.expected"
+$libdir = Join-Path $build "lib"
+New-Item -ItemType Directory -Path $libdir -Force | Out-Null
+$libout = Join-Path $libdir "protocol.a"
+$out = & $fennec lib $libsrc -o $libout 2>&1
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "FAIL lib_static (fennec lib): $out"
+    $fail++
+} else {
+    $libexe = Join-Path $libdir "host.exe"
+    $cc = gcc -std=c11 -Wall -Wextra -I $libdir $libhost $libout -o $libexe -lm 2>&1
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "FAIL lib_static (gcc): $cc"
+        $fail++
+    } elseif ($cc) {
+        Write-Host "FAIL lib_static (gcc warnings): $cc"
+        $fail++
+    } else {
+        $actual = Normalize (& $libexe 2>&1 | Out-String)
+        $expected = Normalize (Get-Content -LiteralPath $libexpectedFile -Raw)
+        if ($actual -ne $expected) {
+            Write-Host "FAIL lib_static (output mismatch)"
+            Write-Host "  expected: '$expected'"
+            Write-Host "  actual:   '$actual'"
+            $fail++
+        } else {
+            Write-Host "ok   lib_static"
+            $pass++
+        }
+    }
+}
+
+# Reference Modbus RTU/TCP component: C header + static library + fuzz harness.
+$mbdir = Join-Path $build "modbus"
+New-Item -ItemType Directory -Path $mbdir -Force | Out-Null
+$mbsrc = Join-Path $proj "lib\modbus.fncx"
+$mbfuzz = Join-Path $root "modbus\fuzz.c"
+$mbexp = Join-Path $root "modbus\fuzz.expected"
+$mbout = Join-Path $mbdir "modbus.a"
+$out = & $fennec lib $mbsrc -o $mbout 2>&1
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "FAIL modbus_fuzz (fennec lib): $out"
+    $fail++
+} else {
+    $mbexe = Join-Path $mbdir "fuzz.exe"
+    $cc = gcc -std=c11 -O2 -Wall -Wextra -I $mbdir $mbfuzz $mbout -o $mbexe -lm 2>&1
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "FAIL modbus_fuzz (gcc): $cc"
+        $fail++
+    } elseif ($cc) {
+        Write-Host "FAIL modbus_fuzz (gcc warnings): $cc"
+        $fail++
+    } else {
+        $actual = Normalize (& $mbexe 200000 2>&1 | Out-String)
+        $expected = Normalize (Get-Content -LiteralPath $mbexp -Raw)
+        if ($actual -ne $expected) {
+            Write-Host "FAIL modbus_fuzz (output mismatch)"
+            Write-Host "  expected: '$expected'"
+            Write-Host "  actual:   '$actual'"
+            $fail++
+        } else {
+            Write-Host "ok   modbus_fuzz"
+            $pass++
+        }
+    }
+}
+
+# Reference OTA/config TLV component: C header + static library + fuzz harness.
+$otadir = Join-Path $build "ota"
+New-Item -ItemType Directory -Path $otadir -Force | Out-Null
+$otasrc = Join-Path $proj "lib\ota.fncx"
+$otafuzz = Join-Path $root "ota\fuzz.c"
+$otaexp = Join-Path $root "ota\fuzz.expected"
+$otaout = Join-Path $otadir "ota.a"
+$out = & $fennec lib $otasrc -o $otaout 2>&1
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "FAIL ota_fuzz (fennec lib): $out"
+    $fail++
+} else {
+    $otaexe = Join-Path $otadir "fuzz.exe"
+    $cc = gcc -std=c11 -O2 -Wall -Wextra -I $otadir $otafuzz $otaout -o $otaexe -lm 2>&1
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "FAIL ota_fuzz (gcc): $cc"
+        $fail++
+    } elseif ($cc) {
+        Write-Host "FAIL ota_fuzz (gcc warnings): $cc"
+        $fail++
+    } else {
+        $actual = Normalize (& $otaexe 200000 2>&1 | Out-String)
+        $expected = Normalize (Get-Content -LiteralPath $otaexp -Raw)
+        if ($actual -ne $expected) {
+            Write-Host "FAIL ota_fuzz (output mismatch)"
+            Write-Host "  expected: '$expected'"
+            Write-Host "  actual:   '$actual'"
+            $fail++
+        } else {
+            Write-Host "ok   ota_fuzz"
+            $pass++
+        }
+    }
+}
+
+# Bare-metal cross-compilation + QEMU runs (Cortex-M3 and RV32).
+# Toolchains are looked up on PATH, with the common MSYS2 install added as fallback.
+foreach ($d in @("C:\msys64\ucrt64\bin", "C:\msys64\mingw64\bin")) {
+    if (Test-Path -LiteralPath $d) { $env:Path = "$d;$env:Path" }
+}
+$crosssrc = Join-Path $root "targets\cross.fnc"
+$crossexp = Join-Path $root "targets\cross.expected"
+$crossdir = Join-Path $build "targets"
+New-Item -ItemType Directory -Path $crossdir -Force | Out-Null
+$crossCases = @(
+    @{ name = "cross_cortex_m3"; target = "cortex-m3"; cc = "arm-none-eabi-gcc"; qemu = "qemu-system-arm";
+       qargs = @("-M", "lm3s6965evb", "-display", "none", "-serial", "stdio", "-monitor", "none", "-semihosting-config", "enable=on,target=native") },
+    @{ name = "cross_riscv32"; target = "riscv32"; cc = "riscv64-unknown-elf-gcc"; qemu = "qemu-system-riscv32";
+       qargs = @("-M", "virt", "-bios", "none", "-display", "none", "-serial", "stdio", "-monitor", "none") }
+)
+foreach ($case in $crossCases) {
+    if (-not (Get-Command $case.cc -ErrorAction SilentlyContinue)) {
+        Write-Host "skip $($case.name) ($($case.cc) not found)"
+        continue
+    }
+    if (-not (Get-Command $case.qemu -ErrorAction SilentlyContinue)) {
+        Write-Host "skip $($case.name) ($($case.qemu) not found)"
+        continue
+    }
+    $elf = Join-Path $crossdir ("cross-" + $case.target + ".elf")
+    $out = & $fennec cross $crosssrc --target $case.target -o $elf 2>&1
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "FAIL $($case.name) (fennec cross): $out"
+        $fail++
+        continue
+    }
+    $qargs = @($case.qargs) + @("-kernel", $elf)
+    $actual = Normalize (& $case.qemu @qargs 2>&1 | Out-String)
+    $qexit = $LASTEXITCODE
+    $expected = Normalize (Get-Content -LiteralPath $crossexp -Raw)
+    if ($qexit -ne 0) {
+        Write-Host "FAIL $($case.name) (qemu exit $qexit)"
+        $fail++
+    } elseif ($actual -ne $expected) {
+        Write-Host "FAIL $($case.name) (output mismatch)"
+        Write-Host "  expected: '$expected'"
+        Write-Host "  actual:   '$actual'"
+        $fail++
+    } else {
+        Write-Host "ok   $($case.name)"
+        $pass++
+    }
+}
+
+# Goal 3: minimal freestanding static libraries (--freestanding).
+# Each library must compile cleanly with -ffreestanding, contain no libc or
+# allocation/printf runtime unless requested, and drive a C host correctly.
+$minimaldir = Join-Path $build "minimal"
+New-Item -ItemType Directory -Path $minimaldir -Force | Out-Null
+$minimalCases = @(
+    @{ name = "minimal_modbus"; stem = "modbus"; src = (Join-Path $proj "lib\modbus.fncx");
+       host = (Join-Path $root "minimal\modbus_host.c"); expected = (Join-Path $root "minimal\modbus.expected") },
+    @{ name = "minimal_ota"; stem = "ota"; src = (Join-Path $proj "lib\ota.fncx");
+       host = (Join-Path $root "minimal\ota_host.c"); expected = (Join-Path $root "minimal\ota.expected") }
+)
+foreach ($mc in $minimalCases) {
+    $lib = Join-Path $minimaldir ($mc.stem + ".a")
+    $cfile = Join-Path $minimaldir ($mc.stem + ".c")
+    $hfile = Join-Path $minimaldir ($mc.stem + ".h")
+    $out = & $fennec lib $mc.src -o $lib --freestanding 2>&1
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "FAIL $($mc.name) (fennec lib): $out"
+        $fail++
+        continue
+    }
+    $srcText = Get-Content -LiteralPath $cfile -Raw
+    $bad = @()
+    if (-not $srcText.Contains("Fennec minimal runtime")) { $bad += "missing minimal runtime marker" }
+    foreach ($pat in @("#include <stdio.h>", "#include <stdlib.h>", "#include <string.h>",
+                       "#include <math.h>", "#include <stdarg.h>", "__fennec_user_main",
+                       "__fennec_entry", "__fennec_alloc", "__fennec_printf", "__fennec_b64",
+                       "__fennec_arena_cleanup", "__fennec_read_file", "__fennec_str_concat",
+                       "malloc(", "fopen(")) {
+        if ($srcText.Contains($pat)) { $bad += "forbidden '$pat'" }
+    }
+    if ($bad.Count -gt 0) {
+        Write-Host "FAIL $($mc.name) (generated C check): $($bad -join ', ')"
+        $fail++
+        continue
+    }
+    $obj = Join-Path $minimaldir ($mc.stem + ".o")
+    $cc = gcc -std=c11 -O2 -Wall -Wextra -ffreestanding -c $cfile -o $obj 2>&1
+    if ($LASTEXITCODE -ne 0 -or $cc) {
+        Write-Host "FAIL $($mc.name) (generated C compile): $cc"
+        $fail++
+        continue
+    }
+    $exe = Join-Path $minimaldir ($mc.stem + "_host.exe")
+    $cc = gcc -std=c11 -O2 -Wall -Wextra -I $minimaldir $mc.host $lib -o $exe -lm 2>&1
+    if ($LASTEXITCODE -ne 0 -or $cc) {
+        Write-Host "FAIL $($mc.name) (host compile): $cc"
+        $fail++
+        continue
+    }
+    $actual = Normalize (& $exe 2>&1 | Out-String)
+    $expected = Normalize (Get-Content -LiteralPath $mc.expected -Raw)
+    if ($actual -ne $expected) {
+        Write-Host "FAIL $($mc.name) (output mismatch)"
+        Write-Host "  expected: '$expected'"
+        Write-Host "  actual:   '$actual'"
+        $fail++
+    } else {
+        Write-Host "ok   $($mc.name)"
+        $pass++
+    }
+}
+
+# Kernel profile: library-only, no runtime services or libc fallbacks, weak
+# fennec_kernel_panic hook only.
+$kdir = Join-Path $build "kernel"
+New-Item -ItemType Directory -Path $kdir -Force | Out-Null
+$kernelCases = @(
+    @{ name = "kernel_modbus"; stem = "modbus"; src = (Join-Path $proj "lib\modbus.fncx");
+       host = (Join-Path $root "kernel\modbus_host.c"); expected = (Join-Path $root "minimal\modbus.expected") },
+    @{ name = "kernel_ota"; stem = "ota"; src = (Join-Path $proj "lib\ota.fncx");
+       host = (Join-Path $root "kernel\ota_host.c"); expected = (Join-Path $root "minimal\ota.expected") },
+    @{ name = "kernel_atomics"; stem = "atomics"; src = (Join-Path $root "kernel\atomics.fncx");
+       host = (Join-Path $root "kernel\atomics_host.c"); expected = (Join-Path $root "kernel\atomics.expected") }
+)
+foreach ($kc in $kernelCases) {
+    $lib = Join-Path $kdir ($kc.stem + ".a")
+    $cfile = Join-Path $kdir ($kc.stem + ".c")
+    $hfile = Join-Path $kdir ($kc.stem + ".h")
+    $out = & $fennec lib $kc.src -o $lib --kernel 2>&1
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "FAIL $($kc.name) (fennec lib --kernel): $out"
+        $fail++
+        continue
+    }
+    $srcText = Get-Content -LiteralPath $cfile -Raw
+    $hdrText = Get-Content -LiteralPath $hfile -Raw
+    $bad = @()
+    if (-not $srcText.Contains("Fennec minimal runtime")) { $bad += "missing minimal runtime marker" }
+    if (-not $srcText.Contains("fennec_kernel_panic")) { $bad += "missing weak panic hook" }
+    if (-not $hdrText.Contains("fennec_kernel_panic")) { $bad += "header missing kernel panic hook" }
+    if ($hdrText.Contains("fennec_set_panic_hook")) { $bad += "header exposes panic hook setter" }
+    if ($hdrText.Contains("fennec_runtime_init") -or $hdrText.Contains("fennec_runtime_cleanup")) { $bad += "header exposes runtime lifecycle" }
+    foreach ($pat in @("#include <stdio.h>", "#include <stdlib.h>", "#include <string.h>",
+                       "#include <math.h>", "#include <stdarg.h>", "__fennec_user_main",
+                       "__fennec_entry", "int main(", "_start", "__fennec_alloc", "__fennec_printf",
+                       "__fennec_b64", "__fennec_arena_cleanup", "__fennec_read_file",
+                       "__fennec_str_concat", "malloc(", "fopen(", "printf(", "fennec_set_panic_hook",
+                       "fennec_runtime_init", "fennec_runtime_cleanup", "__fennec_set_panic")) {
+        if ($srcText.Contains($pat)) { $bad += "forbidden '$pat'" }
+    }
+    if ($bad.Count -gt 0) {
+        Write-Host "FAIL $($kc.name) (generated kernel check): $($bad -join ', ')"
+        $fail++
+        continue
+    }
+    $obj = Join-Path $kdir ($kc.stem + ".o")
+    $cc = gcc -std=c11 -O2 -Wall -Wextra -ffreestanding -c $cfile -o $obj 2>&1
+    if ($LASTEXITCODE -ne 0 -or $cc) {
+        Write-Host "FAIL $($kc.name) (generated C compile): $cc"
+        $fail++
+        continue
+    }
+    $exe = Join-Path $kdir ($kc.stem + "_host.exe")
+    $cc = gcc -std=c11 -O2 -Wall -Wextra -I $kdir $kc.host $lib -o $exe -lm 2>&1
+    if ($LASTEXITCODE -ne 0 -or $cc) {
+        Write-Host "FAIL $($kc.name) (host compile): $cc"
+        $fail++
+        continue
+    }
+    $actual = Normalize (& $exe 2>&1 | Out-String)
+    $expected = Normalize (Get-Content -LiteralPath $kc.expected -Raw)
+    if ($actual -ne $expected) {
+        Write-Host "FAIL $($kc.name) (output mismatch)"
+        Write-Host "  expected: '$expected'"
+        Write-Host "  actual:   '$actual'"
+        $fail++
+    } else {
+        Write-Host "ok   $($kc.name)"
+        $pass++
+    }
+}
+
 Write-Host ""
 Write-Host "$pass passed, $fail failed"
 if ($fail -ne 0) { exit 1 }
