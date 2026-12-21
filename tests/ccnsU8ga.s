@@ -1,1 +1,0 @@
-	.file	"bitwise.c"

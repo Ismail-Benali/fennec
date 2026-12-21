@@ -3,7 +3,10 @@
 *.o
 *.obj
 *.out
+*.a
+*.elf
 a.out
+/tests/*.s
 
 # C generated from Fennec sources
 /test.c
@@ -13,6 +16,21 @@ a.out
 
 # Test build output
 /tests/build/
+/tests/multifile/app.c
 
 # Local build output
 /build/
+/fennec
+
+# Local tools, logs and secrets
+*.tmp
+*.log
+*.pdb
+.env
+.env.*
+*.key
+*.pem
+.DS_Store
+Thumbs.db
+/.vscode/
+/.idea/
