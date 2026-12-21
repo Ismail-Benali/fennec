@@ -57,7 +57,10 @@ static char *mangle(Type *t) {
         case TY_STRUCT: return fmt("s_%s", t->name ? t->name : "x");
         case TY_ENUM:   return fmt("e_%s", t->name ? t->name : "x");
         case TY_ARRAY:  return fmt("a%d_%s", t->len, mangle(t->elem));
-        case TY_PTR:    return fmt("p_%s", mangle(t->elem));
+        case TY_PTR:
+            if (t->ref_kind == 1) return fmt("r_%s", mangle(t->elem));
+            if (t->ref_kind == 2) return fmt("rm_%s", mangle(t->elem));
+            return fmt("p_%s", mangle(t->elem));
         case TY_NULL:   return xstrdup("null");
         case TY_FN: {
             char *s = fmt("fn_%s_%d", mangle(t->ret), t->nparams);

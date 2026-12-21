@@ -57,6 +57,11 @@ Type *type_ptr(Type *elem) {
     t->elem = elem;
     return t;
 }
+Type *type_ref(Type *elem, int ref_kind) {
+    Type *t = type_ptr(elem);
+    t->ref_kind = ref_kind;
+    return t;
+}
 Type *type_null(void) { return new_type(TY_NULL); }
 Type *type_fn(Type **params, int nparams, Type *ret) {
     Type *t = new_type(TY_FN);
@@ -77,7 +82,7 @@ int type_equal(Type *a, Type *b) {
         case TY_SLICE:  return type_equal(a->elem, b->elem);
         case TY_RESULT: return type_equal(a->elem, b->elem) && type_equal(a->err, b->err);
         case TY_STRUCT: return a->name && b->name && !strcmp(a->name, b->name);
-        case TY_PTR:    return type_equal(a->elem, b->elem);
+        case TY_PTR:    return a->ref_kind == b->ref_kind && type_equal(a->elem, b->elem);
         case TY_FN: {
             if (!type_equal(a->ret, b->ret)) return 0;
             if (a->nparams != b->nparams) return 0;
@@ -110,7 +115,14 @@ const char *type_display(Type *t) {
                                  type_display(t->elem), type_display(t->err)); break;
         case TY_STRUCT: snprintf(b, 128, "%s", t->name ? t->name : "<struct>"); break;
         case TY_ENUM:   snprintf(b, 128, "enum %s", t->name ? t->name : "?"); break;
-        case TY_PTR:    snprintf(b, 128, "ptr<%s>", type_display(t->elem)); break;
+        case TY_PTR:
+            if (t->ref_kind == 1)
+                snprintf(b, 128, "ref<%s>", type_display(t->elem));
+            else if (t->ref_kind == 2)
+                snprintf(b, 128, "refmut<%s>", type_display(t->elem));
+            else
+                snprintf(b, 128, "ptr<%s>", type_display(t->elem));
+            break;
         case TY_NULL:   snprintf(b, 128, "null"); break;
         case TY_FN: {
             size_t off = (size_t)snprintf(b, 128, "fn(");
@@ -134,7 +146,19 @@ const char *type_display(Type *t) {
 typedef struct {
     char *name;
     Type *type;
+    int id;        /* unique id for loan tracking */
+    int ref_loan;  /* loan id authorising this reference variable, -1 if none */
 } Sym;
+
+typedef struct {
+    int active;
+    int owner_sym; /* reference variable that owns the loan; 0 = temporary */
+    int root_sym;  /* symbol id of the borrowed local */
+    char *path;    /* dotted field path, NULL = whole object */
+    int kind;      /* 1 = shared, 2 = mutable */
+    int parent;    /* loan this one was reborrowed from, -1 if none */
+    int line;      /* line where the borrow was created */
+} Loan;
 
 typedef struct {
     Program *prog;
@@ -142,6 +166,11 @@ typedef struct {
     Function *cur;
     Sym syms[4096];
     int nsyms;
+    int next_sym_id;
+    Loan *loans;
+    int nloans;
+    int loan_cap;
+    int defer_access;
     int block_depth;
     int loop_depth;
     int switch_depth;
@@ -157,6 +186,85 @@ static Sym *sym_find(Ctx *c, const char *name) {
     for (int i = c->nsyms - 1; i >= 0; i--)
         if (!strcmp(c->syms[i].name, name)) return &c->syms[i];
     return NULL;
+}
+
+static Sym *sym_find_id(Ctx *c, int id) {
+    for (int i = c->nsyms - 1; i >= 0; i--)
+        if (c->syms[i].id == id) return &c->syms[i];
+    return NULL;
+}
+
+static char *path_join(const char *base, const char *field) {
+    if (!base || !base[0]) return xstrdup(field);
+    size_t n = strlen(base) + 1 + strlen(field) + 1;
+    char *p = (char *)xmalloc(n);
+    snprintf(p, n, "%s.%s", base, field);
+    return p;
+}
+
+static int path_overlap(const char *a, const char *b) {
+    if (!a || !b) return 1;
+    size_t la = strlen(a), lb = strlen(b);
+    if (la == lb) return !strcmp(a, b);
+    if (la < lb) return !strncmp(a, b, la) && b[la] == '.';
+    return !strncmp(b, a, lb) && a[lb] == '.';
+}
+
+static int loan_add(Ctx *c, int owner, int root, const char *path,
+                    int kind, int parent, int line) {
+    if (c->nloans >= c->loan_cap) {
+        c->loan_cap = c->loan_cap ? c->loan_cap * 2 : 32;
+        c->loans = (Loan *)xrealloc(c->loans,
+                                    sizeof(Loan) * (size_t)c->loan_cap);
+    }
+    int id = c->nloans++;
+    Loan *l = &c->loans[id];
+    memset(l, 0, sizeof(*l));
+    l->active = 1;
+    l->owner_sym = owner;
+    l->root_sym = root;
+    l->path = path ? xstrdup(path) : NULL;
+    l->kind = kind;
+    l->parent = parent;
+    l->line = line;
+    return id;
+}
+
+static void clear_temp_loans(Ctx *c) {
+    for (int i = 0; i < c->nloans; i++)
+        if (c->loans[i].active && c->loans[i].owner_sym == 0)
+            c->loans[i].active = 0;
+}
+
+static void clear_temp_loans_since(Ctx *c, int mark) {
+    for (int i = mark; i < c->nloans; i++)
+        if (c->loans[i].active && c->loans[i].owner_sym == 0)
+            c->loans[i].active = 0;
+}
+
+static void loan_adopt(Ctx *c, int lid, int owner) {
+    if (lid >= 0 && lid < c->nloans && c->loans[lid].active &&
+        c->loans[lid].owner_sym == 0)
+        c->loans[lid].owner_sym = owner;
+}
+
+static void scope_restore(Ctx *c, int mark) {
+    for (int i = mark; i < c->nsyms; i++) {
+        int sid = c->syms[i].id;
+        for (int j = 0; j < c->nloans; j++)
+            if (c->loans[j].active && c->loans[j].owner_sym == sid)
+                c->loans[j].active = 0;
+    }
+    c->nsyms = mark;
+}
+
+static int loan_chain_contains(Ctx *c, int ancestor, int id) {
+    int guard = 0;
+    while (id >= 0 && id < c->nloans && guard++ < 10000) {
+        if (id == ancestor) return 1;
+        id = c->loans[id].parent;
+    }
+    return 0;
 }
 
 /* Names the generated C already uses, or that C reserves. A Fennec
@@ -185,7 +293,7 @@ static int is_c_reserved(const char *n) {
     return 0;
 }
 
-static void sym_add(Ctx *c, const char *name, Type *t, int line) {
+static Sym *sym_add(Ctx *c, const char *name, Type *t, int line) {
     if (is_c_reserved(name))
         fennec_error(line, 1, c->file,
                      "'%s' is reserved (it is a C keyword or a runtime name)", name);
@@ -193,9 +301,12 @@ static void sym_add(Ctx *c, const char *name, Type *t, int line) {
         fennec_error(line, 1, c->file, "variable '%s' is already declared", name);
     if (c->nsyms >= (int)(sizeof(c->syms) / sizeof(c->syms[0])))
         fennec_error(line, 1, c->file, "too many variables in scope");
-    c->syms[c->nsyms].name = (char *)name;
-    c->syms[c->nsyms].type = t;
-    c->nsyms++;
+    Sym *s = &c->syms[c->nsyms++];
+    s->name = (char *)name;
+    s->type = t;
+    s->id = ++c->next_sym_id;
+    s->ref_loan = -1;
+    return s;
 }
 
 static Function *find_func(Ctx *c, const char *name) {
@@ -232,6 +343,10 @@ static int enum_has_item(EnumDef *e, const char *item) {
 /* Type resolution                                                     */
 /* ------------------------------------------------------------------ */
 
+static int is_ref_kind(Type *t) {
+    return t && t->kind == TY_PTR && t->ref_kind != 0;
+}
+
 static Type *resolve_type(Ctx *c, Type *t, int line) {
     if (!t) return t;
     switch (t->kind) {
@@ -241,6 +356,9 @@ static Type *resolve_type(Ctx *c, Type *t, int line) {
                 fennec_error(line, 1, c->file, "array element type cannot be void");
             if (t->elem->kind == TY_ARRAY)
                 fennec_error(line, 1, c->file, "nested array types are not supported");
+            if (is_ref_kind(t->elem))
+                fennec_error(line, 1, c->file,
+                             "arrays of references are not supported");
             return t;
         case TY_SLICE:
             t->elem = resolve_type(c, t->elem, line);
@@ -248,6 +366,9 @@ static Type *resolve_type(Ctx *c, Type *t, int line) {
                 fennec_error(line, 1, c->file, "slice element type cannot be void");
             if (t->elem->kind == TY_ARRAY)
                 fennec_error(line, 1, c->file, "a slice of arrays is not supported");
+            if (is_ref_kind(t->elem))
+                fennec_error(line, 1, c->file,
+                             "slices of references are not supported");
             return t;
         case TY_RESULT: {
             t->elem = resolve_type(c, t->elem, line);
@@ -261,10 +382,33 @@ static Type *resolve_type(Ctx *c, Type *t, int line) {
                 fennec_error(line, 1, c->file,
                              "Result<%s, %s>: function-pointer payloads are not supported",
                              type_display(t->elem), type_display(t->err));
+            if (is_ref_kind(t->elem) || is_ref_kind(t->err))
+                fennec_error(line, 1, c->file,
+                             "Result payloads cannot contain references");
             return t;
         }
         case TY_PTR:
             t->elem = resolve_type(c, t->elem, line);
+            if (t->ref_kind != 0) {
+                if (t->elem->kind == TY_VOID)
+                    fennec_error(line, 1, c->file,
+                                 "references to void are not supported");
+                if (t->elem->kind == TY_ARRAY)
+                    fennec_error(line, 1, c->file,
+                                 "references to arrays are not supported");
+                if (t->elem->kind == TY_FN)
+                    fennec_error(line, 1, c->file,
+                                 "references to function pointers are not supported");
+                if (is_ref_kind(t->elem))
+                    fennec_error(line, 1, c->file,
+                                 "nested references are not supported");
+                if (t->elem->kind == TY_RESULT)
+                    fennec_error(line, 1, c->file,
+                                 "references to Result are not supported");
+            } else if (is_ref_kind(t->elem)) {
+                fennec_error(line, 1, c->file,
+                             "pointers to references are not supported");
+            }
             return t;
         case TY_FN: {
             for (int i = 0; i < t->nparams; i++) {
@@ -275,11 +419,17 @@ static Type *resolve_type(Ctx *c, Type *t, int line) {
                 if (t->params[i]->kind == TY_ARRAY)
                     fennec_error(line, 1, c->file,
                                  "fn parameter cannot be an array; use slice<T>");
+                if (is_ref_kind(t->params[i]))
+                    fennec_error(line, 1, c->file,
+                                 "function pointer parameters cannot be references");
             }
             t->ret = resolve_type(c, t->ret, line);
             if (t->ret->kind == TY_ARRAY)
                 fennec_error(line, 1, c->file,
                              "fn return type cannot be an array; use slice<T>");
+            if (is_ref_kind(t->ret))
+                fennec_error(line, 1, c->file,
+                             "function pointer return type cannot be a reference");
             return t;
         }
         case TY_STRUCT:
@@ -300,6 +450,8 @@ static int is_int(Type *t)    { return t && t->kind == TY_INT; }
 static int is_bool(Type *t)   { return t && t->kind == TY_BOOL; }
 static int is_string(Type *t) { return t && t->kind == TY_STRING; }
 static int is_ptr(Type *t)    { return t && t->kind == TY_PTR; }
+static int is_raw_ptr(Type *t){ return t && t->kind == TY_PTR && t->ref_kind == 0; }
+static int is_ref(Type *t)    { return t && t->kind == TY_PTR && t->ref_kind != 0; }
 static int is_null(Type *t)   { return t && t->kind == TY_NULL; }
 static int is_numeric(Type *t) {
     return t && (t->kind == TY_INT || t->kind == TY_FLOAT || t->kind == TY_BOOL);
@@ -337,10 +489,15 @@ static int assignable(Type *to, Type *from) {
     if (to->kind == TY_INT && from->kind == TY_BOOL)
         return 1;
 
-    if (to->kind == TY_PTR && from->kind == TY_PTR)
-        return type_equal(to, from);
+    if (to->kind == TY_PTR && from->kind == TY_PTR) {
+        if (to->ref_kind == from->ref_kind)
+            return type_equal(to, from);
+        if (to->ref_kind == 1 && from->ref_kind == 2)
+            return type_equal(to->elem, from->elem);
+        return 0;
+    }
     if (to->kind == TY_PTR && from->kind == TY_NULL)
-        return 1;
+        return to->ref_kind == 0;
     if (to->kind == TY_NULL && from->kind == TY_NULL)
         return 1;
 
@@ -379,6 +536,191 @@ static int is_lvalue_expr(Ctx *c, Expr *e) {
         }
         return e->u.field.base->kind != EX_CALL;
     }
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* Borrow checker (lexical loans over local variables)                 */
+/* ------------------------------------------------------------------ */
+
+typedef struct {
+    int valid;
+    int root;       /* symbol id of the borrowed root local */
+    char *path;     /* dotted field path, NULL = whole object */
+    int via;        /* loan used to reach the place, -1 if direct */
+    int ref_kind;   /* 0 direct, 1 shared ref, 2 mutable ref */
+    int indexed;    /* path names an indexed container (no field append) */
+} Target;
+
+static void target_init(Target *t) {
+    memset(t, 0, sizeof(*t));
+    t->via = -1;
+}
+
+static int target_from_ref_loan(Ctx *c, int lid, int ref_kind, Target *out) {
+    if (lid < 0 || lid >= c->nloans || !c->loans[lid].active) return 0;
+    Loan *l = &c->loans[lid];
+    out->valid = 1;
+    out->root = l->root_sym;
+    out->path = l->path ? xstrdup(l->path) : NULL;
+    out->via = lid;
+    out->ref_kind = ref_kind;
+    out->indexed = 0;
+    return 1;
+}
+
+static int target_of_lvalue(Ctx *c, Expr *e, Target *out) {
+    target_init(out);
+    if (!e) return 0;
+
+    if (e->kind == EX_IDENT) {
+        Sym *s = sym_find(c, e->u.name);
+        if (!s || is_ref_kind(s->type)) return 0;
+        out->valid = 1;
+        out->root = s->id;
+        return 1;
+    }
+
+    if (e->kind == EX_UNARY && e->u.un.op == TK_STAR) {
+        Type *ot = e->u.un.e->vtype;
+        if (ot && is_ref_kind(ot))
+            return target_from_ref_loan(c, e->u.un.e->ref_loan_id,
+                                        ot->ref_kind, out);
+        return 0;   /* raw pointer dereference is untracked */
+    }
+
+    if (e->kind == EX_FIELD) {
+        Expr *base = e->u.field.base;
+        if (base->kind == EX_IDENT && !sym_find(c, base->u.name) &&
+            find_enum(c, base->u.name))
+            return 0;
+        Type *bt = base->vtype;
+        if (bt && bt->kind == TY_PTR && bt->elem && bt->elem->kind == TY_STRUCT) {
+            if (!is_ref_kind(bt)) return 0;   /* raw pointer is untracked */
+            int lid = base->ref_loan_id;
+            Target tmp;
+            if (!target_from_ref_loan(c, lid, bt->ref_kind, &tmp))
+                return 0;
+            Target *t = out;
+            *t = tmp;
+            t->path = path_join(tmp.path, e->u.field.field);
+            return 1;
+        }
+        Target b;
+        if (!target_of_lvalue(c, base, &b)) return 0;
+        *out = b;
+        out->valid = 1;
+        if (!b.indexed)
+            out->path = path_join(b.path, e->u.field.field);
+        return 1;
+    }
+
+    if (e->kind == EX_INDEX) {
+        Expr *base = e->u.index.base;
+        if (base->vtype && is_raw_ptr(base->vtype)) return 0;
+        Target b;
+        if (!target_of_lvalue(c, base, &b)) return 0;
+        *out = b;
+        out->indexed = 1;
+        return 1;
+    }
+
+    return 0;
+}
+
+static int lvalue_is_mutable(Ctx *c, Expr *e) {
+    if (!e) return 0;
+    if (e->kind == EX_IDENT) {
+        Sym *s = sym_find(c, e->u.name);
+        if (!s || is_ref_kind(s->type)) return 0;
+        return 1;
+    }
+    if (e->kind == EX_UNARY && e->u.un.op == TK_STAR) {
+        Type *ot = e->u.un.e->vtype;
+        if (!ot || ot->kind != TY_PTR) return 0;
+        if (ot->ref_kind == 0) return 1;   /* raw pointer write is unchecked */
+        return ot->ref_kind == 2;
+    }
+    if (e->kind == EX_INDEX) {
+        Type *bt = e->u.index.base->vtype;
+        if (!bt) return 0;
+        if (bt->kind == TY_STRING) return 0;
+        if (bt->kind == TY_PTR) return bt->ref_kind == 0;
+        return lvalue_is_mutable(c, e->u.index.base);
+    }
+    if (e->kind == EX_FIELD) {
+        Expr *base = e->u.field.base;
+        if (base->kind == EX_IDENT && !sym_find(c, base->u.name) &&
+            find_enum(c, base->u.name))
+            return 0;
+        Type *bt = base->vtype;
+        if (bt && bt->kind == TY_PTR) {
+            if (bt->ref_kind == 0) return 1;   /* raw pointer field */
+            return bt->ref_kind == 2;
+        }
+        return lvalue_is_mutable(c, base);
+    }
+    return 0;
+}
+
+static void check_access(Ctx *c, Target *t, int is_write, int line) {
+    if (!t->valid) return;
+    if (is_write && t->ref_kind == 1)
+        fennec_error(line, 1, c->file,
+                     "cannot modify a value through a shared reference");
+    for (int i = 0; i < c->nloans; i++) {
+        Loan *l = &c->loans[i];
+        if (!l->active) continue;
+        if (t->via >= 0 && loan_chain_contains(c, i, t->via)) continue;
+        if (l->root_sym != t->root) continue;
+        if (!path_overlap(l->path, t->path)) continue;
+        if (!is_write && l->kind == 1) continue;
+        Sym *rs = sym_find_id(c, l->root_sym);
+        const char *nm = rs ? rs->name : "value";
+        if (!is_write)
+            fennec_error(line, 1, c->file,
+                         "cannot use '%s' while it is mutably borrowed (line %d)",
+                         nm, l->line);
+        fennec_error(line, 1, c->file,
+                     "cannot modify '%s' while it is %s (line %d)",
+                     nm, l->kind == 1 ? "borrowed" : "mutably borrowed", l->line);
+    }
+}
+
+static void check_borrow_conflict(Ctx *c, Target *t, int kind, int line) {
+    for (int i = 0; i < c->nloans; i++) {
+        Loan *l = &c->loans[i];
+        if (!l->active) continue;
+        if (t->via >= 0 && loan_chain_contains(c, i, t->via)) continue;
+        if (l->root_sym != t->root) continue;
+        if (!path_overlap(l->path, t->path)) continue;
+        if (kind == 1 && l->kind == 1) continue;
+        Sym *rs = sym_find_id(c, l->root_sym);
+        const char *nm = rs ? rs->name : "value";
+        if (kind == 1)
+            fennec_error(line, 1, c->file,
+                         "cannot borrow '%s' as shared because it is already "
+                         "mutably borrowed (line %d)", nm, l->line);
+        fennec_error(line, 1, c->file,
+                     "cannot borrow '%s' as mutable because it is already %s "
+                     "(line %d)", nm,
+                     l->kind == 1 ? "borrowed as shared" : "mutably borrowed",
+                     l->line);
+    }
+}
+
+static void check_write_expr(Ctx *c, Expr *l, int line) {
+    Target t;
+    if (!target_of_lvalue(c, l, &t)) return;
+    check_access(c, &t, 1, line);
+}
+
+static int is_lvalue_chain(Expr *e) {
+    if (!e) return 0;
+    if (e->kind == EX_IDENT) return 1;
+    if (e->kind == EX_FIELD) return is_lvalue_chain(e->u.field.base);
+    if (e->kind == EX_INDEX) return is_lvalue_chain(e->u.index.base);
+    if (e->kind == EX_UNARY && e->u.un.op == TK_STAR) return 1;
     return 0;
 }
 
@@ -439,6 +781,8 @@ static Type *check_array_literal(Ctx *c, Expr *e) {
     }
     if (elem->kind == TY_VOID || elem->kind == TY_ARRAY)
         fennec_error(e->line, 1, c->file, "unsupported array element type");
+    if (is_ref_kind(elem))
+        fennec_error(e->line, 1, c->file, "arrays of references are not supported");
     e->vtype = type_array(elem, len);
     return e->vtype;
 }
@@ -583,8 +927,8 @@ static Type *check_call(Ctx *c, Expr *e) {
         if (n != expects)
             fennec_error(e->line, 1, c->file, "%s() takes %d argument(s)", name, expects);
         Type *pt = check_expr(c, e->u.call.args[0]);
-        if (pt->kind != TY_PTR || !pt->elem)
-            fennec_error(e->line, 1, c->file, "%s() expects a pointer as its first argument", name);
+        if (!is_raw_ptr(pt))
+            fennec_error(e->line, 1, c->file, "%s() expects a raw pointer as its first argument", name);
         Type *et = pt->elem;
         int atomic_ok = (et->kind == TY_INT && (et->bits == 8 || et->bits == 16 ||
                                                 et->bits == 32 || et->bits == 64)) ||
@@ -627,9 +971,9 @@ static Type *check_call(Ctx *c, Expr *e) {
             fennec_error(e->line, 1, c->file,
                          "asm() output constraint must start with '=' or '+'");
         Type *pt = check_expr(c, e->u.call.args[2]);
-        if (pt->kind != TY_PTR || !pt->elem || pt->elem->kind == TY_VOID)
+        if (!is_raw_ptr(pt) || !pt->elem || pt->elem->kind == TY_VOID)
             fennec_error(e->line, 1, c->file,
-                         "asm() output operand must be a non-void pointer");
+                         "asm() output operand must be a non-void raw pointer");
         check_expr_expected(c, e->u.call.args[4], pt->elem);
         e->vtype = pt->elem;
         return e->vtype;
@@ -819,33 +1163,93 @@ static Type *check_expr(Ctx *c, Expr *e) {
                 return e->vtype;
             }
             e->vtype = s->type;
+            if (is_ref_kind(s->type)) {
+                e->ref_loan_id = s->ref_loan;
+            } else if (c->defer_access == 0) {
+                Target tg;
+                if (target_of_lvalue(c, e, &tg))
+                    check_access(c, &tg, 0, e->line);
+            }
             return e->vtype;
         }
 
         case EX_UNARY: {
             TokenType uop = e->u.un.op;
             if (uop == TK_AMP) {
-                if (c->unsafe_depth == 0)
-                    fennec_error(e->line, 1, c->file,
-                                 "'&' is a raw operation; put it in an 'unsafe' block");
+                int mut = e->u.un.is_mut;
                 if (!is_lvalue_expr(c, e->u.un.e))
                     fennec_error(e->line, 1, c->file,
                                  "cannot take the address of this expression");
+                int d = 0;
+                if (is_lvalue_chain(e->u.un.e)) {
+                    c->defer_access++;
+                    d = 1;
+                }
                 Type *t = check_expr(c, e->u.un.e);
-                e->vtype = type_ptr(t);
+                if (d) c->defer_access--;
+                if (mut) {
+                    if (is_ref_kind(t))
+                        fennec_error(e->line, 1, c->file,
+                                     "cannot borrow a reference; dereference it first");
+                    if (t->kind == TY_VOID || t->kind == TY_ARRAY ||
+                        t->kind == TY_FN || t->kind == TY_RESULT)
+                        fennec_error(e->line, 1, c->file,
+                                     "cannot create a reference to %s",
+                                     type_display(t));
+                    Target tg;
+                    if (!target_of_lvalue(c, e->u.un.e, &tg))
+                        fennec_error(e->line, 1, c->file,
+                                     "cannot borrow this expression safely");
+                    if (!lvalue_is_mutable(c, e->u.un.e))
+                        fennec_error(e->line, 1, c->file,
+                                     "cannot borrow as mutable: target is not mutable");
+                    if (tg.ref_kind == 1)
+                        fennec_error(e->line, 1, c->file,
+                                     "cannot borrow as mutable through a shared reference");
+                    check_borrow_conflict(c, &tg, 2, e->line);
+                    e->ref_loan_id = loan_add(c, 0, tg.root, tg.path, 2,
+                                              tg.via, e->line);
+                    e->vtype = type_ref(t, 2);
+                    return e->vtype;
+                }
+                if (c->unsafe_depth > 0) {
+                    e->vtype = type_ptr(t);
+                    return e->vtype;
+                }
+                if (is_ref_kind(t))
+                    fennec_error(e->line, 1, c->file,
+                                 "cannot borrow a reference; dereference it first");
+                if (t->kind == TY_VOID || t->kind == TY_ARRAY ||
+                    t->kind == TY_FN || t->kind == TY_RESULT)
+                    fennec_error(e->line, 1, c->file,
+                                 "cannot create a reference to %s",
+                                 type_display(t));
+                Target tg;
+                if (!target_of_lvalue(c, e->u.un.e, &tg))
+                    fennec_error(e->line, 1, c->file,
+                                 "cannot borrow this expression safely");
+                check_borrow_conflict(c, &tg, 1, e->line);
+                e->ref_loan_id = loan_add(c, 0, tg.root, tg.path, 1,
+                                          tg.via, e->line);
+                e->vtype = type_ref(t, 1);
                 return e->vtype;
             }
             if (uop == TK_STAR) {
-                if (c->unsafe_depth == 0)
-                    fennec_error(e->line, 1, c->file,
-                                 "'*' is a raw operation; put it in an 'unsafe' block");
                 Type *t = check_expr(c, e->u.un.e);
                 if (!is_ptr(t))
                     fennec_error(e->line, 1, c->file,
                                  "'*' needs a pointer, got %s", type_display(t));
                 if (t->elem->kind == TY_VOID)
                     fennec_error(e->line, 1, c->file, "cannot dereference a void pointer");
+                if (!is_ref_kind(t) && c->unsafe_depth == 0)
+                    fennec_error(e->line, 1, c->file,
+                                 "'*' on a raw pointer is unsafe; put it in an 'unsafe' block");
                 e->vtype = t->elem;
+                if (is_ref_kind(t) && c->defer_access == 0) {
+                    Target tg;
+                    if (target_of_lvalue(c, e, &tg))
+                        check_access(c, &tg, 0, e->line);
+                }
                 return e->vtype;
             }
             Type *t = check_expr(c, e->u.un.e);
@@ -887,6 +1291,10 @@ static Type *check_expr(Ctx *c, Expr *e) {
                         l->vtype = cd->type;
                         lt = cd->type;
                     } else {
+                        if (is_ref_kind(s->type))
+                            fennec_error(e->line, 1, c->file,
+                                         "cannot reassign reference variable '%s'",
+                                         l->u.name);
                         l->vtype = s->type;
                         lt = s->type;
                     }
@@ -905,6 +1313,7 @@ static Type *check_expr(Ctx *c, Expr *e) {
                 } else {
                     fennec_error(e->line, 1, c->file, "left side of '=' is not assignable");
                 }
+                check_write_expr(c, l, e->line);
                 check_expr_expected(c, e->u.bin.r, lt);
                 e->vtype = lt;
                 return e->vtype;
@@ -931,15 +1340,19 @@ static Type *check_expr(Ctx *c, Expr *e) {
                 fennec_error(e->line, 1, c->file, "operator not allowed on strings");
             }
 
+            if (is_ref(lt) || is_ref(rt))
+                fennec_error(e->line, 1, c->file,
+                             "references cannot be compared or used in pointer arithmetic");
+
             if (is_null(lt) || is_null(rt)) {
-                int lok = is_null(lt) || is_ptr(lt);
-                int rok = is_null(rt) || is_ptr(rt);
+                int lok = is_null(lt) || is_raw_ptr(lt);
+                int rok = is_null(rt) || is_raw_ptr(rt);
                 if ((op == TK_EQ || op == TK_NEQ) && lok && rok) {
                     e->vtype = type_bool();
                     return e->vtype;
                 }
                 fennec_error(e->line, 1, c->file,
-                             "'null' can only be compared with a pointer");
+                             "'null' can only be compared with a raw pointer");
             }
 
             if (is_ptr(lt) || is_ptr(rt)) {
@@ -997,25 +1410,38 @@ static Type *check_expr(Ctx *c, Expr *e) {
             return e->vtype;
         }
 
-        case EX_CALL:
-            return check_call(c, e);
+        case EX_CALL: {
+            int loan_mark = c->nloans;
+            Type *t = check_call(c, e);
+            clear_temp_loans_since(c, loan_mark);
+            return t;
+        }
 
         case EX_INDEX: {
             Type *bt = check_expr(c, e->u.index.base);
+            if (bt->kind == TY_PTR && is_ref_kind(bt))
+                fennec_error(e->line, 1, c->file,
+                             "cannot index a reference; dereference it first");
             if (bt->kind == TY_PTR) {
                 if (c->unsafe_depth == 0)
                     fennec_error(e->line, 1, c->file,
                                  "indexing a pointer is raw; put it in an 'unsafe' block");
                 if (bt->elem->kind == TY_VOID)
                     fennec_error(e->line, 1, c->file, "cannot index a void pointer");
+                int saved_defer = c->defer_access;
+                c->defer_access = 0;
                 Type *pit = check_expr(c, e->u.index.index);
+                c->defer_access = saved_defer;
                 if (!is_int(pit))
                     fennec_error(e->line, 1, c->file, "index must be an integer");
                 e->vtype = bt->elem;
                 return e->vtype;
             }
             if (bt->kind == TY_STRING) {
+                int saved_defer = c->defer_access;
+                c->defer_access = 0;
                 Type *sit = check_expr(c, e->u.index.index);
+                c->defer_access = saved_defer;
                 if (!is_int(sit))
                     fennec_error(e->line, 1, c->file, "index must be an integer");
                 e->vtype = type_int(8, 0);
@@ -1023,12 +1449,20 @@ static Type *check_expr(Ctx *c, Expr *e) {
             }
             if (bt->kind != TY_ARRAY && bt->kind != TY_SLICE)
                 fennec_error(e->line, 1, c->file, "cannot index a %s", type_display(bt));
+            int saved_defer = c->defer_access;
+            c->defer_access = 0;
             Type *it = check_expr(c, e->u.index.index);
+            c->defer_access = saved_defer;
             if (!is_int(it))
                 fennec_error(e->line, 1, c->file, "index must be an integer");
             if (!e->u.index.base->vtype->elem)
                 fennec_error(e->line, 1, c->file, "internal: array without element type");
             e->vtype = bt->elem;
+            if (c->defer_access == 0) {
+                Target tg;
+                if (target_of_lvalue(c, e, &tg))
+                    check_access(c, &tg, 0, e->line);
+            }
             return e->vtype;
         }
 
@@ -1041,6 +1475,11 @@ static Type *check_expr(Ctx *c, Expr *e) {
             if (!is_int(lo) || !is_int(hi))
                 fennec_error(e->line, 1, c->file, "slice bounds must be integers");
             e->vtype = type_slice(bt->elem);
+            if (c->defer_access == 0) {
+                Target tg;
+                if (target_of_lvalue(c, e->u.slice.base, &tg))
+                    check_access(c, &tg, 0, e->line);
+            }
             return e->vtype;
         }
 
@@ -1057,7 +1496,10 @@ static Type *check_expr(Ctx *c, Expr *e) {
                     return e->vtype;
                 }
             }
+            int base_defer = is_lvalue_chain(e->u.field.base);
+            if (base_defer) c->defer_access++;
             Type *bt = check_expr(c, e->u.field.base);
+            if (base_defer) c->defer_access--;
             if (bt->kind == TY_RESULT) {
                 if (!strcmp(e->u.field.field, "ok"))      { e->vtype = type_bool(); return e->vtype; }
                 if (!strcmp(e->u.field.field, "val"))     { e->vtype = bt->elem; return e->vtype; }
@@ -1076,6 +1518,11 @@ static Type *check_expr(Ctx *c, Expr *e) {
             for (int i = 0; i < sd->nfields; i++)
                 if (!strcmp(sd->fields[i].name, e->u.field.field)) {
                     e->vtype = sd->fields[i].type;
+                    if (c->defer_access == 0) {
+                        Target tg;
+                        if (target_of_lvalue(c, e, &tg))
+                            check_access(c, &tg, 0, e->line);
+                    }
                     return e->vtype;
                 }
             fennec_error(e->line, 1, c->file, "struct %s has no field '%s'",
@@ -1103,6 +1550,9 @@ static Type *check_expr(Ctx *c, Expr *e) {
         case EX_CAST: {
             Type *to = resolve_type(c, e->u.cast.type, e->line);
             Type *from = check_expr(c, e->u.cast.e);
+            if (is_ref_kind(to) || is_ref_kind(from))
+                fennec_error(e->line, 1, c->file,
+                             "references cannot be cast; use raw pointers in an 'unsafe' block");
             if (to->kind == TY_INT || to->kind == TY_FLOAT || to->kind == TY_BOOL) {
                 if (!(from->kind == TY_INT || from->kind == TY_FLOAT ||
                       from->kind == TY_BOOL || from->kind == TY_PTR ||
@@ -1275,7 +1725,7 @@ static void check_format_args(Ctx *c, Expr **args, int n, int line,
                 break;
             case 's': ok = t->kind == TY_STRING; break;
             case 'c': ok = t->kind == TY_INT || t->kind == TY_BOOL; break;
-            case 'p': ok = t->kind == TY_PTR || t->kind == TY_NULL; break;
+            case 'p': ok = is_raw_ptr(t) || is_null(t); break;
             default:
                 fennec_error(line, 1, c->file,
                              "unsupported format specifier '%%%c' in %s", conv, what);
@@ -1303,11 +1753,13 @@ static void check_block(Ctx *c, Stmt **body, int n) {
     c->block_depth++;
     for (int i = 0; i < n; i++) check_stmt(c, body[i]);
     c->block_depth--;
-    c->nsyms = mark;
+    clear_temp_loans(c);
+    scope_restore(c, mark);
 }
 
 static void check_condition(Ctx *c, Expr *e, const char *where) {
     Type *t = check_expr(c, e);
+    clear_temp_loans(c);
     if (!is_condition(t))
         fennec_error(e->line, 1, c->file, "%s needs a numeric condition", where);
 }
@@ -1326,6 +1778,7 @@ static void check_stmt(Ctx *c, Stmt *s) {
     switch (s->kind) {
         case ST_LET: {
             Type *decl = s->u.let.decl ? resolve_type(c, s->u.let.decl, s->line) : NULL;
+            int ref_loan = -1;
             if (decl && decl->kind == TY_VOID)
                 fennec_error(s->line, 1, c->file, "cannot declare a void variable");
 
@@ -1358,13 +1811,31 @@ static void check_stmt(Ctx *c, Stmt *s) {
                     decl = it;
                 }
             }
+            if (is_ref_kind(decl)) {
+                Expr *init = s->u.let.init;
+                if (init->kind != EX_UNARY || init->u.un.op != TK_AMP)
+                    fennec_error(s->line, 1, c->file,
+                                 "reference '%s' must be initialised directly from a borrow",
+                                 s->u.let.name);
+                ref_loan = init->ref_loan_id;
+                if (ref_loan < 0 || ref_loan >= c->nloans ||
+                    !c->loans[ref_loan].active)
+                    fennec_error(s->line, 1, c->file,
+                                 "internal: reference is not backed by a borrow");
+            }
             s->u.let.decl = decl;
-            sym_add(c, s->u.let.name, decl, s->line);
+            Sym *ns = sym_add(c, s->u.let.name, decl, s->line);
+            if (is_ref_kind(decl)) {
+                loan_adopt(c, ref_loan, ns->id);
+                ns->ref_loan = ref_loan;
+            }
+            clear_temp_loans(c);
             break;
         }
 
         case ST_EXPR:
             check_expr(c, s->u.expr);
+            clear_temp_loans(c);
             break;
 
         case ST_PRINT: {
@@ -1384,12 +1855,14 @@ static void check_stmt(Ctx *c, Stmt *s) {
                                  "print() cannot print a %s value", type_display(at));
             }
             check_format_args(c, s->u.print.args, s->u.print.n, s->line, "print()");
+            clear_temp_loans(c);
             break;
         }
 
         case ST_IF:
             if (s->u.iff.is_let) {
                 Type *rt = check_expr(c, s->u.iff.let_expr);
+                clear_temp_loans(c);
                 if (rt->kind != TY_RESULT)
                     fennec_error(s->line, 1, c->file,
                                  "'if let' needs a Result value");
@@ -1401,7 +1874,8 @@ static void check_stmt(Ctx *c, Stmt *s) {
                 for (int i = 0; i < s->u.iff.then_n; i++)
                     check_stmt(c, s->u.iff.then_body[i]);
                 c->block_depth--;
-                c->nsyms = mark;
+                clear_temp_loans(c);
+                scope_restore(c, mark);
                 if (s->u.iff.else_n)
                     check_block(c, s->u.iff.else_body, s->u.iff.else_n);
             } else {
@@ -1415,6 +1889,7 @@ static void check_stmt(Ctx *c, Stmt *s) {
         case ST_WHILE:
             if (s->u.wh.is_let) {
                 Type *rt = check_expr(c, s->u.wh.let_expr);
+                clear_temp_loans(c);
                 if (rt->kind != TY_RESULT)
                     fennec_error(s->line, 1, c->file,
                                  "'while let' needs a Result value");
@@ -1428,7 +1903,8 @@ static void check_stmt(Ctx *c, Stmt *s) {
                     check_stmt(c, s->u.wh.body[i]);
                 c->loop_depth--;
                 c->block_depth--;
-                c->nsyms = mark;
+                clear_temp_loans(c);
+                scope_restore(c, mark);
             } else {
                 check_condition(c, s->u.wh.cond, "'while'");
                 c->loop_depth++;
@@ -1440,6 +1916,7 @@ static void check_stmt(Ctx *c, Stmt *s) {
         case ST_FOR: {
             if (!s->u.fr.is_range) {
                 Type *ct = check_expr(c, s->u.fr.coll);
+                clear_temp_loans(c);
                 if (ct->kind != TY_ARRAY && ct->kind != TY_SLICE)
                     fennec_error(s->line, 1, c->file,
                                  "for..in needs an integer range or an array/slice");
@@ -1450,11 +1927,13 @@ static void check_stmt(Ctx *c, Stmt *s) {
                 c->loop_depth++;
                 check_block(c, s->u.fr.body, s->u.fr.n);
                 c->loop_depth--;
-                c->nsyms = mark;
+                clear_temp_loans(c);
+                scope_restore(c, mark);
                 break;
             }
             Type *ft = check_expr(c, s->u.fr.from);
             Type *tt = check_expr(c, s->u.fr.to);
+            clear_temp_loans(c);
             if (!is_int(ft) || !is_int(tt))
                 fennec_error(s->line, 1, c->file, "for..in needs integer range bounds");
             int mark = c->nsyms;
@@ -1462,7 +1941,8 @@ static void check_stmt(Ctx *c, Stmt *s) {
             c->loop_depth++;
             check_block(c, s->u.fr.body, s->u.fr.n);
             c->loop_depth--;
-            c->nsyms = mark;
+            clear_temp_loans(c);
+            scope_restore(c, mark);
             break;
         }
 
@@ -1484,6 +1964,7 @@ static void check_stmt(Ctx *c, Stmt *s) {
                     fennec_error(s->line, 1, c->file, "%s function must return a value",
                                  type_display(ret));
             }
+            clear_temp_loans(c);
             break;
         }
 
@@ -1496,6 +1977,7 @@ static void check_stmt(Ctx *c, Stmt *s) {
 
         case ST_MATCH: {
             Type *st = check_expr(c, s->u.match.subject);
+            clear_temp_loans(c);
             int wild = 0;
             if (st->kind == TY_RESULT) {
                 s->u.match.is_result = 1;
@@ -1520,7 +2002,8 @@ static void check_stmt(Ctx *c, Stmt *s) {
                         check_condition(c, arm->guard, "'match' guard");
                     for (int j = 0; j < arm->nbody; j++) check_stmt(c, arm->body[j]);
                     c->block_depth--;
-                    c->nsyms = mark;
+                    clear_temp_loans(c);
+                    scope_restore(c, mark);
                 }
             } else {
                 if (!is_int(st) && !is_bool(st))
@@ -1576,12 +2059,14 @@ static void check_stmt(Ctx *c, Stmt *s) {
             for (int i = 0; i < s->u.unsafe_blk.n; i++)
                 check_stmt(c, s->u.unsafe_blk.body[i]);
             c->unsafe_depth--;
-            c->nsyms = mark;
+            clear_temp_loans(c);
+            scope_restore(c, mark);
             break;
         }
 
         case ST_SWITCH: {
             Type *ct = check_expr(c, s->u.sw.cond);
+            clear_temp_loans(c);
             if (ct->kind != TY_INT && ct->kind != TY_BOOL)
                 fennec_error(s->u.sw.cond->line, 1, c->file,
                              "switch needs an integer or bool, got %s",
@@ -1613,7 +2098,8 @@ static void check_stmt(Ctx *c, Stmt *s) {
                 for (int j = 0; j < sc->nbody; j++) check_stmt(c, sc->body[j]);
                 c->switch_depth--;
                 c->block_depth--;
-                c->nsyms = mark;
+                clear_temp_loans(c);
+                scope_restore(c, mark);
             }
             break;
         }
@@ -1691,6 +2177,7 @@ static void semantic_impl(Program *prog, const char *filename, int require_main,
     c.prog = prog;
     c.file = filename;
     c.kernel_mode = kernel_mode;
+    int exported_api = !require_main;
 
     check_consts(&c);
 
@@ -1740,6 +2227,10 @@ static void semantic_impl(Program *prog, const char *filename, int require_main,
                 fennec_error(sd->fields[j].line, 1, filename,
                              "field '%s': a Result cannot be stored by value in a struct",
                              sd->fields[j].name);
+            if (is_ref_kind(sd->fields[j].type))
+                fennec_error(sd->fields[j].line, 1, filename,
+                             "field '%s': references cannot be stored in struct fields",
+                             sd->fields[j].name);
             for (int k = 0; k < j; k++)
                 if (!strcmp(sd->fields[k].name, sd->fields[j].name))
                     fennec_error(sd->fields[j].line, 1, filename,
@@ -1754,12 +2245,25 @@ static void semantic_impl(Program *prog, const char *filename, int require_main,
                 fennec_error(f->params[j].line, 1, filename,
                              "array parameter '%s' is not supported; use slice<T>",
                              f->params[j].name);
+            if (is_ref_kind(f->params[j].type)) {
+                if (f->is_extern)
+                    fennec_error(f->params[j].line, 1, filename,
+                                 "extern parameter '%s' cannot be a reference",
+                                 f->params[j].name);
+                if (exported_api)
+                    fennec_error(f->params[j].line, 1, filename,
+                                 "exported parameter '%s' cannot be a reference; "
+                                 "use a raw pointer at the C ABI", f->params[j].name);
+            }
         }
         if (f->ret) {
             f->ret = resolve_type(&c, f->ret, f->line);
             if (f->ret->kind == TY_ARRAY)
                 fennec_error(f->line, 1, filename,
                              "a function cannot return an array; return slice<T>");
+            if (is_ref_kind(f->ret))
+                fennec_error(f->line, 1, filename,
+                             "functions cannot return references");
         } else if (!f->is_main) {
             f->ret = type_void();
         }
@@ -1813,14 +2317,24 @@ static void semantic_impl(Program *prog, const char *filename, int require_main,
         if (f->is_extern) continue;
         c.cur = f;
         c.nsyms = 0;
+        c.nloans = 0;
+        c.defer_access = 0;
         c.block_depth = 0;
         c.loop_depth = 0;
         c.unsafe_depth = 0;
         c.switch_depth = 0;
-        for (int j = 0; j < f->nparams; j++)
-            sym_add(&c, f->params[j].name, f->params[j].type, f->params[j].line);
+        for (int j = 0; j < f->nparams; j++) {
+            Sym *ps = sym_add(&c, f->params[j].name, f->params[j].type,
+                              f->params[j].line);
+            if (is_ref_kind(ps->type)) {
+                ps->ref_loan = loan_add(&c, ps->id, ps->id, NULL,
+                                        ps->type->ref_kind, -1,
+                                        f->params[j].line);
+            }
+        }
         for (volatile int j = 0; j < f->nbody; j++) {
             int save_nsyms = c.nsyms;
+            int save_nloans = c.nloans;
             int save_block = c.block_depth;
             int save_loop = c.loop_depth;
             int save_unsafe = c.unsafe_depth;
@@ -1831,7 +2345,9 @@ static void semantic_impl(Program *prog, const char *filename, int require_main,
                 check_stmt(&c, f->body[j]);
             fennec_error_collect = 0;
             if (fennec_error_count != before) {
-                c.nsyms = save_nsyms;
+                scope_restore(&c, save_nsyms);
+                c.nloans = save_nloans;
+                c.defer_access = 0;
                 c.block_depth = save_block;
                 c.loop_depth = save_loop;
                 c.unsafe_depth = save_unsafe;

@@ -56,6 +56,7 @@ struct Type {
     int is_signed;   /* ints */
     int is_volatile; /* volatile qualifier (codegen only) */
     int is_noreturn; /* return type written as noreturn */
+    int ref_kind;    /* TY_PTR: 0 raw ptr, 1 shared ref, 2 mutable ref */
     Type *elem;      /* array / slice / pointer element; Result ok type */
     Type *err;       /* Result error type */
     int len;         /* array length */
@@ -75,6 +76,7 @@ Type *type_slice(Type *elem);
 Type *type_result(Type *ok, Type *err);
 Type *type_named(const char *name);
 Type *type_ptr(Type *elem);
+Type *type_ref(Type *elem, int ref_kind);
 Type *type_fn(Type **params, int nparams, Type *ret);
 Type *type_null(void);
 int   type_equal(Type *a, Type *b);
@@ -104,13 +106,14 @@ struct Expr {
     Type *vtype;     /* filled by the semantic pass */
     int is_fn_ref;   /* EX_IDENT naming a function (takes its address) */
     int is_named_const; /* EX_IDENT naming a top-level const or global */
+    int ref_loan_id; /* semantic: loan authorising a reference value */
     union {
         long long ival;
         double dval;
         char *sval;
         char *name;
         struct { Expr *l; TokenType op; Expr *r; } bin;
-        struct { TokenType op; Expr *e; } un;
+        struct { TokenType op; Expr *e; int is_mut; } un;
         struct { char *name; Expr **args; int nargs; int is_indirect; } call;
         struct { Expr *base; Expr *index; } index;          /* EX_INDEX / EX_SLICE_RANGE */
         struct { Expr *base; Expr *lo; Expr *hi; } slice;   /* EX_SLICE_RANGE */

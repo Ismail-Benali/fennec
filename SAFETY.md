@@ -41,6 +41,13 @@ and no modules built on them:
   C-compatible structs are checked before code generation. Pointer casts,
   integer-to-pointer casts and pointer-to-string casts are rejected outside
   `unsafe`.
+- Safe references `ref<T>` and `refmut<T>` are checked by a local lexical
+  borrow checker: shared/mutable conflicts, writes while borrowed, disjoint
+  struct-field loans, temporary borrows and non-escaping restrictions are
+  enforced before code generation. Safe references cannot be stored in
+  aggregates or globals or returned from functions. This is not a full
+  ownership/move/drop system, and raw pointers, slices and values obtained
+  from `extern`/`unsafe` are not lifetime-tracked.
 - Array, slice and string indexing and slicing are checked against the
   runtime length (`[0, len)`). Slices carry pointer plus length.
 - Integer division and `%` by zero, `MIN / -1` and `MIN % -1` are checked.
@@ -99,8 +106,9 @@ A failed check enters the generated panic path:
 The following are deliberately not checked by the compiler and follow C or
 platform behaviour:
 
-- pointer arithmetic, pointer validity, alignment, aliasing and lifetime;
-- slices, pointers or function pointers that outlive their backing storage;
+- raw pointer arithmetic, pointer validity, alignment and aliasing;
+- raw slices, raw pointers, function pointers and references obtained through
+  `unsafe` or `extern` that outlive their backing storage;
 - numeric casts (they truncate, wrap or change signedness as in C);
 - out-of-range or NaN float-to-integer conversions, and floating-point
   arithmetic, division by zero, infinities and NaNs (C semantics);
@@ -116,10 +124,14 @@ platform behaviour:
 ## 4. `unsafe` blocks
 
 `unsafe |> ... <|` is the audit boundary for raw operations. It is required
-for: address-of `&`, dereference `*`, indexing a `ptr<T>`, pointer arithmetic,
+for dereferencing a raw pointer, indexing a `ptr<T>`, raw pointer arithmetic,
 assigning through a pointer, casts involving pointers, `as string` from a
-pointer, `asm(...)` and all `atomic_*` operations. `null` produces the null
-pointer and is only meaningful with a pointer type.
+pointer, `asm(...)` and all `atomic_*` operations. Outside `unsafe`, `&place`
+and `&mut place` create checked `ref<T>`/`refmut<T>` references. Inside
+`unsafe`, `&place` produces a raw `ptr<T>` (the legacy C-compatible form) while
+`&mut place` still produces a checked `refmut<T>`; reference access rules are
+not disabled by `unsafe`. `null` produces the null pointer and is only
+meaningful with a pointer type.
 
 Atomic operations (`atomic_load`, `atomic_store`, `atomic_xchg`,
 `atomic_add`, `atomic_sub`, `atomic_or`, `atomic_and`, `atomic_xor`,
@@ -299,7 +311,9 @@ contract.
 1. Review Fennec source for `unsafe`, `extern`, `asm`, `atomic_*`,
    `packed`/`volatile` types, `arena` blocks, `section`/`interrupt` attributes
    and imports of modules that use them (`lib/str.fnc`, `lib/map.fnc`, ...).
-   Document every boundary and its preconditions.
+   Review safe `ref<T>`/`refmut<T>` usage with the same care around scopes and
+   backing storage, even though the local borrow checker rejects conflicts and
+   escaping references. Document every boundary and its preconditions.
 2. Review all dynamic `printf`/`print` format strings. Prefer literals; never
    use untrusted input as a format.
 3. Generate the C and header with `fennec lib component.fnc -o build/lib.a`
@@ -337,9 +351,11 @@ contract.
 
 ## 9. Known limitations summary
 
-- No borrow checker or lifetime analysis: slices, pointers and function
-  pointers can outlive storage, including storage released when an `arena`
-  block exits when obtained through `unsafe`/`extern` or retained past scope.
+- Local borrow checker only: `ref<T>`/`refmut<T>` are lexically checked and
+  non-escaping, but there is no full ownership, move or drop system. Slices,
+  raw pointers and function pointers can still outlive storage, including
+  storage released when an `arena` block exits or obtained through
+  `unsafe`/`extern`, and references cannot cross C ABI boundaries.
 - Manual standard-library resources (`Buffer`, `String`, `I64Vec`, `Map`) are
   not arena-managed; `lib/ring.fnc` is fixed-capacity and allocation-free.
 - Only the checks listed in section 3 are inserted; C undefined behaviour

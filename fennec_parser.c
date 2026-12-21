@@ -74,6 +74,7 @@ static Expr *new_expr(ExprKind k, int line) {
     memset(e, 0, sizeof(*e));
     e->kind = k;
     e->line = line;
+    e->ref_loan_id = -1;
     return e;
 }
 
@@ -146,6 +147,16 @@ static Type *parse_type(P *p) {
         Type *elem = parse_type(p);
         expect(p, TK_GT, "'>'");
         return type_ptr(elem);
+    }
+    if (check(p, TK_IDENT) &&
+        (!strcmp(cur(p)->text, "ref") || !strcmp(cur(p)->text, "refmut")) &&
+        p->i + 1 < p->count && p->toks[p->i + 1].type == TK_LT) {
+        int kind = !strcmp(cur(p)->text, "ref") ? 1 : 2;
+        advance(p);
+        expect(p, TK_LT, "'<'");
+        Type *elem = parse_type(p);
+        expect(p, TK_GT, "'>'");
+        return type_ref(elem, kind);
     }
     if (check(p, TK_FN)) {
         advance(p);
@@ -382,8 +393,19 @@ static Expr *parse_postfix(P *p) {
 }
 
 static Expr *parse_unary(P *p) {
+    if (check(p, TK_AMP)) {
+        Token *op = advance(p);
+        int is_mut = 0;
+        if (check(p, TK_IDENT) && !strcmp(cur(p)->text, "mut")) {
+            advance(p);
+            is_mut = 1;
+        }
+        Expr *e = make_un(op->type, parse_unary(p), op->line);
+        e->u.un.is_mut = is_mut;
+        return e;
+    }
     if (check(p, TK_NOT) || check(p, TK_MINUS) || check(p, TK_PLUS) ||
-        check(p, TK_AMP) || check(p, TK_STAR) || check(p, TK_TILDE)) {
+        check(p, TK_STAR) || check(p, TK_TILDE)) {
         Token *op = advance(p);
         return make_un(op->type, parse_unary(p), op->line);
     }
@@ -418,9 +440,22 @@ static Expr *parse_add(P *p) {
 
 static Expr *parse_shift(P *p) {
     Expr *l = parse_add(p);
-    while (!starts_new_line(p) && (check(p, TK_SHL) || check(p, TK_SHR))) {
-        Token *op = advance(p);
-        l = make_bin(l, op->type, parse_add(p), op->line);
+    while (!starts_new_line(p) &&
+           (check(p, TK_SHL) || check(p, TK_SHR) ||
+            (check(p, TK_GT) && p->i + 1 < p->count &&
+             p->toks[p->i + 1].type == TK_GT))) {
+        TokenType op = TK_SHR;
+        int line = cur(p)->line;
+        if (check(p, TK_SHL)) {
+            op = TK_SHL;
+            advance(p);
+        } else if (check(p, TK_SHR)) {
+            advance(p);
+        } else {
+            advance(p);
+            advance(p);
+        }
+        l = make_bin(l, op, parse_add(p), line);
     }
     return l;
 }

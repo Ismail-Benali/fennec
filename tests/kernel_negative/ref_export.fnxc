@@ -1,0 +1,1 @@
+func touch(ref<int> r) -> int |> return *r <|

@@ -89,7 +89,9 @@ Scalar types are fixed-width and map to `<stdint.h>`:
 | `bool` | `bool` | `true` / `false` |
 | `string` | `const char *` | immutable, first class |
 | `void` | `void` | return type only |
-| `ptr<T>` | `T *` | raw pointer; operations need `unsafe` |
+| `ptr<T>` | `T *` | raw pointer; raw operations need `unsafe` |
+| `ref<T>` | `T *` | shared reference; lexically borrow-checked |
+| `refmut<T>` | `T *` | exclusive mutable reference; lexically borrow-checked |
 
 `volatile T` adds the C `volatile` qualifier to a scalar, pointer target or
 struct. A `ptr<T>` whose `T` is a struct is emitted as `struct F_T *`, so a
@@ -115,6 +117,14 @@ value; use `slice<T>`. A `Result` payload may be a number, `bool`, `string`,
 `slice`, enum or another `Result` (not a struct, array or function pointer,
 for now). A function-pointer parameter or return type cannot be an array or
 `void`.
+
+References are local, non-escaping values. A `ref<T>` or `refmut<T>` cannot
+be stored in a struct field, array, slice, `Result`, global or constant, or
+returned from a function, nor can it appear in an extern declaration, an
+exported library signature, a nested reference, `ref<void>`, `ref<array<...>>`
+or a function-pointer signature. References may appear in local variables,
+local function parameters outside exported/extern APIs, and call arguments.
+`refmut<T>` coerces to `ref<T>`.
 
 ## 4. Variables
 
@@ -428,9 +438,11 @@ unsafe |>
 <|
 ```
 
-Raw memory operations are only allowed inside `unsafe`: the address-of `&`,
-the dereference `*`, indexing a `ptr<T>`, pointer arithmetic, assigning through
-a pointer, and any cast that involves a pointer. Safe code cannot reach these
+Raw memory operations are only allowed inside `unsafe`: dereferencing `*`,
+indexing a `ptr<T>`, pointer arithmetic, assigning through a raw pointer, and
+any cast that involves a raw pointer. Safe references use `ref<T>` and
+`refmut<T>` (see 6.15); inside `unsafe`, `&place` produces a raw `ptr<T>` and
+`&mut place` produces a checked `refmut<T>`. Safe code cannot reach raw memory
 operations by accident, and an `unsafe` block is the place to audit.
 
 Related expressions:
@@ -483,7 +495,47 @@ are comma-separated names such as `"cc, memory"`. Constraints, clobbers,
 template syntax and target operand rules are the caller's responsibility and
 are not validated by Fennec.
 
-### 6.15 arena scopes
+### 6.15 Safe references and borrow checking
+
+Outside `unsafe`, `&place` has type `ref<T>` (shared reference) and
+`&mut place` has type `refmut<T>` (exclusive mutable reference). Both bind
+lexically to the borrowed place:
+
+```
+let x: int = 10
+let r: ref<int> = &x          // shared borrow
+print("%d\n", *r)
+if true |>
+    let m: refmut<int> = &mut x
+    *m = *m + 1               // mutable borrow ends with this block
+<|
+```
+
+Borrow rules:
+
+- A place cannot be mutated or mutably borrowed while a shared or mutable
+  borrow of it is active.
+- A mutable borrow conflicts with all other loans on the same place; a shared
+  borrow conflicts with mutable loans and permits other shared borrows.
+- Disjoint fields of the same struct may be borrowed independently; a whole
+  struct loan overlaps all of its fields.
+- A loan lasts until the reference variable's scope ends. Passing `&place` or
+  `&mut place` directly as a call argument creates a temporary loan that ends
+  after the call; other temporary loans are cleared at expression boundaries.
+  A reborrow keeps the underlying loan chain but is released at its own scope.
+- Reading a shared reference and reading/writing a mutable reference require
+  the referenced place to be mutable or exclusively borrowed as appropriate;
+  mutation through a shared reference is rejected.
+- References cannot escape (see section 3), cannot be reassigned or copied as
+  values, cannot be indexed, formatted, compared or used with pointer or
+  atomic operations, and cannot be cast to a pointer.
+- `unsafe` does not disable these reference checks for `refmut<T>`.
+
+There is no move/drop semantics or full ownership tracker. Slices, raw pointers
+and values returned by `extern` or `unsafe` do not get lifetime analysis; the
+programmer remains responsible for their backing storage.
+
+### 6.16 arena scopes
 
 ```
 arena |>
@@ -501,7 +553,7 @@ block remains until process exit or an enclosing scope cleanup. The
 allocation backend must be available: hosted executables use `malloc` by
 default, while freestanding builds need `set_allocator`.
 
-### 6.16 Function pointers
+### 6.17 Function pointers
 
 ```
 func add(i32 a, i32 b) -> i32 |> return a + b <|
@@ -804,7 +856,7 @@ compare     = shift { ( "<" | "<=" | ">" | ">=" ) shift } ;
 shift       = add { ( "<<" | ">>" ) add } ;
 add         = mul { ( "+" | "-" ) mul } ;
 mul         = unary { ( "*" | "/" | "%" ) unary } ;
-unary       = ( "!" | "-" | "+" | "~" | "&" | "*" ) unary
+unary       = ( "!" | "-" | "+" | "~" | "&" [ "mut" ] | "*" ) unary
             | cast ;
 cast        = postfix { "as" type } ;
 postfix     = primary { "(" [ expr { "," expr } ] ")"
@@ -817,6 +869,7 @@ primary     = INT | DOUBLE | STRING | "true" | "false" | "null" | IDENT
             | "(" expr ")" ;
 
 type        = "volatile" type | "ptr" "<" type ">"
+            | "ref" "<" type ">" | "refmut" "<" type ">"
             | "fn" "(" [ type { "," type } ] ")" [ "->" type ] | IDENT
             | "array" "<" type "," INT ">"
             | "slice" "<" type ">" | "Result" "<" type "," type ">"

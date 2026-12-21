@@ -280,7 +280,6 @@ Token *fennec_lex(const char *src, int *out_count, const char *filename) {
                 break;
             case '>':
                 if (peek() == '=') { adv(); tv_push(&v, make_token(TK_GE, line, col)); }
-                else if (peek() == '>') { adv(); tv_push(&v, make_token(TK_SHR, line, col)); }
                 else               { tv_push(&v, make_token(TK_GT, line, col)); }
                 break;
             case '|':

@@ -584,11 +584,51 @@ at least one fixed parameter:
 extern "C" func printf(string fmt, ...) -> i32
 ```
 
+### Safe references and borrow checking
+
+`ref<T>` is a shared reference and `refmut<T>` is an exclusive mutable
+reference. Outside `unsafe`, `&place` creates a `ref<T>` and `&mut place`
+creates a `refmut<T>`:
+
+```fennec
+func bump(refmut<int> r) |>
+    *r = *r + 1
+<|
+
+func main() |>
+    let x: int = 10
+    let r: ref<int> = &x
+    print("%d\n", *r)
+    if true |>
+        let m: refmut<int> = &mut x
+        bump(m)
+    <|
+    print("%d\n", x)
+<|
+```
+
+A mutable reference can be passed where a shared reference is expected.
+References are non-escaping: they cannot be stored in structs, arrays, slices,
+`Result` values, globals or function-pointer signatures, or returned from
+functions. Borrows are tracked lexically until the reference variable leaves
+scope. You cannot mutate or mutably borrow a place while it is borrowed, and
+shared and mutable borrows conflict unless they cover disjoint struct fields.
+Passing `&x` directly to a call is a temporary borrow that ends after that
+call; the compiler also clears temporary borrows at expression boundaries.
+`ref<void>`, nested references, references to arrays and references to
+references as fields are rejected.
+
+This is a local borrow checker, not a full ownership system: there is no
+move/drop semantics, and raw pointers, slices and values obtained through
+`unsafe` or `extern` are not tracked across their backing storage's lifetime.
+See the status notes below and `SAFETY.md`.
+
 ### Raw pointers and unsafe
 
-`ptr<T>` is a real C pointer. The address-of `&`, dereference `*`, indexing a
-pointer, pointer arithmetic and casts involving pointers are raw operations and
-must be inside `unsafe |> ... <|`:
+`ptr<T>` is a real C pointer. Raw pointer dereference `*`, indexing a pointer,
+pointer arithmetic and casts involving pointers are raw operations and must be
+inside `unsafe |> ... <|`. Inside `unsafe`, `&place` produces a raw `ptr<T>`
+(or `&mut place` produces a checked `refmut<T>`):
 
 ```fennec
 func swap(ptr<i32> a, ptr<i32> b) |>
@@ -828,6 +868,8 @@ Fennec is an early but usable language. Implemented and tested:
   module-only `.fncx` files preferred over `.fnc` and forbidden from defining
   `main`
 - C interop with `extern "C" func ...`, including variadic externs
+- safe references `ref<T>` / `refmut<T>` with lexical borrow checking,
+  disjoint-field loans, temporary borrows and non-escaping restrictions
 - raw pointers `ptr<T>` with mandatory `unsafe`, `null`, pointer arithmetic,
   pointer indexing and pointer casts
 - `sizeof`/`offsetof`, packed structs and `volatile`
@@ -859,12 +901,12 @@ Fennec is an early but usable language. Implemented and tested:
 - a unified driver: `fennec run`, `fennec check`, `fennec test`, `fennec build`,
   `fennec lib`, `fennec cross`
 
-Test suites: `tests/run.ps1` (47 golden outputs, 1 static-library link test,
+Test suites: `tests/run.ps1` (48 golden outputs, 1 static-library link test,
 2 fuzz tests, 2 bare-metal QEMU targets when the cross tools are installed,
 2 minimal freestanding library tests and 3 kernel-profile library tests) and
-`tests/negative.ps1` (34 rejected programs, 8 run-time checks and 10
-kernel-profile rejections), or `fennec test`. Current baseline: 57 positive
-checks and 52 negative checks passing.
+`tests/negative.ps1` (58 rejected programs, 8 run-time checks and 11
+kernel-profile rejections), or `fennec test`. Current baseline: 58 positive
+checks and 77 negative checks passing.
 
 Still planned:
 
