@@ -1,0 +1,5 @@
+cobs ok=1 n=5 bytes=3,17,34,2,51
+cobs dec ok=1 n=4 bytes=17,34,0,51
+slip ok=1 n=5 bytes=17,34,0,51,192
+slip dec ok=1 n=4 bytes=17,34,0,51
+small ok=0 err=2

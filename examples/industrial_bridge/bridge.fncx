@@ -1,0 +1,85 @@
+/* Industrial gateway example: legacy SLIP/RTU serial <-> Modbus TCP.
+   Allocation-free; suitable for `fennec lib ... --kernel`. */
+
+import lib.framing
+import lib.modbus
+import lib.modbus_stream
+
+enum GatewayError |>
+    SerialTooShort
+    SerialBadFrame
+    ModbusFrame
+    NoSpace
+    BadStream
+<|
+
+struct Gateway |>
+    stream: ModbusTcpStream
+<|
+
+func gateway_new() -> Gateway |>
+    return Gateway{ stream: modbus_stream_new() }
+<|
+
+func gateway_rtu_to_tcp(slice<u8> rtu, u16 transaction, slice<u8> out) -> Result<i32, GatewayError> |>
+    let r: Result<i32, ModbusError> = modbus_rtu_to_tcp(rtu, transaction, out)
+    if r.ok |> return Ok(r.val) <|
+    if r.err == ModbusError.NoSpace |> return Err(GatewayError.NoSpace) <|
+    return Err(GatewayError.ModbusFrame)
+<|
+
+func gateway_rtu_to_slip(slice<u8> rtu, slice<u8> out) -> Result<i32, GatewayError> |>
+    let r: Result<i32, FramingError> = framing_slip_encode(rtu, out)
+    if r.ok |> return Ok(r.val) <|
+    if r.err == FramingError.NoSpace |> return Err(GatewayError.NoSpace) <|
+    return Err(GatewayError.SerialBadFrame)
+<|
+
+func gateway_slip_to_tcp(slice<u8> serial, u16 transaction, slice<u8> out) -> Result<i32, GatewayError> |>
+    let buf: array<u8, 260> = [0 as u8; 260]
+    let decoded: Result<i32, FramingError> = framing_slip_decode(serial, buf[0..260])
+    if !decoded.ok |>
+        if decoded.err == FramingError.NoSpace |> return Err(GatewayError.NoSpace) <|
+        if decoded.err == FramingError.TooShort |> return Err(GatewayError.SerialTooShort) <|
+        return Err(GatewayError.SerialBadFrame)
+    <|
+    return gateway_rtu_to_tcp(buf[0..decoded.val], transaction, out)
+<|
+
+func gateway_feed_tcp(ptr<Gateway> g, u8 b) -> Result<i32, GatewayError> |>
+    unsafe |>
+        let r: Result<i32, ModbusStreamError> = modbus_stream_feed(&g.stream, b)
+        if r.ok |> return Ok(r.val) <|
+        return Err(GatewayError.BadStream)
+    <|
+<|
+
+func gateway_pending(ptr<Gateway> g) -> i32 |>
+    unsafe |>
+        return modbus_stream_pending(&g.stream)
+    <|
+<|
+
+func gateway_frame_len(ptr<Gateway> g) -> i32 |>
+    unsafe |>
+        return modbus_stream_frame_len(&g.stream)
+    <|
+<|
+
+func gateway_take_slip(ptr<Gateway> g, slice<u8> out) -> Result<i32, GatewayError> |>
+    unsafe |>
+        let tcpbuf: array<u8, 260> = [0 as u8; 260]
+        let taken: Result<i32, ModbusStreamError> = modbus_stream_take(&g.stream, tcpbuf[0..260])
+        if !taken.ok |>
+            if taken.err == ModbusStreamError.NoSpace |> return Err(GatewayError.NoSpace) <|
+            return Err(GatewayError.BadStream)
+        <|
+        let rtubuf: array<u8, 260> = [0 as u8; 260]
+        let rtu: Result<i32, ModbusError> = modbus_tcp_to_rtu(tcpbuf[0..taken.val], rtubuf[0..260])
+        if !rtu.ok |>
+            if rtu.err == ModbusError.NoSpace |> return Err(GatewayError.NoSpace) <|
+            return Err(GatewayError.ModbusFrame)
+        <|
+        return gateway_rtu_to_slip(rtubuf[0..rtu.val], out)
+    <|
+<|

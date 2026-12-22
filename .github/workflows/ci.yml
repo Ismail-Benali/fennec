@@ -1,0 +1,52 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: true
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-arm-none-eabi-gcc
+            mingw-w64-ucrt-x86_64-riscv64-unknown-elf-gcc
+            mingw-w64-x86_64-qemu
+      - name: Build compiler
+        shell: pwsh
+        run: |
+          $env:Path = "C:\msys64\ucrt64\bin;C:\msys64\mingw64\bin;$env:Path"
+          cmd /c build.bat
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Positive, fuzz, minimal, kernel and QEMU tests
+        shell: pwsh
+        run: |
+          $env:Path = "C:\msys64\ucrt64\bin;C:\msys64\mingw64\bin;$env:Path"
+          pwsh -NoProfile -File tests/run.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          pwsh -NoProfile -File tests/negative.ps1
+          exit $LASTEXITCODE
+
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install compilers and emulators
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc binutils qemu-system-arm qemu-system-misc gcc-arm-none-eabi
+          sudo apt-get install -y gcc-riscv64-unknown-elf || true
+      - name: Positive, fuzz, minimal, kernel and QEMU tests
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -File tests/run.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          pwsh -NoProfile -File tests/negative.ps1
+          exit $LASTEXITCODE

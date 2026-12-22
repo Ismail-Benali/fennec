@@ -5,13 +5,14 @@ $ErrorActionPreference = "Stop"
 
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 $proj = Split-Path -Parent $root
-$fennec = Join-Path $proj "fennec.exe"
+$exeExt = if ($env:OS -eq "Windows_NT") { ".exe" } else { "" }
+$fennec = Join-Path $proj "fennec$exeExt"
 $build = Join-Path $root "build"
 
 if (-not (Test-Path -LiteralPath $fennec)) {
-    Write-Host "fennec.exe not found; building the compiler..."
+    Write-Host "fennec$exeExt not found; building the compiler..."
     Push-Location $proj
-    gcc -std=c11 -O2 -Wall fennec_lexer.c fennec_parser.c fennec_semantic.c fennec_codegen.c fennec_compiler.c -o fennec.exe -lm
+    gcc -std=c11 -O2 -Wall fennec_lexer.c fennec_parser.c fennec_semantic.c fennec_codegen.c fennec_compiler.c -o "fennec$exeExt" -lm
     $buildExit = $LASTEXITCODE
     Pop-Location
     if ($buildExit -ne 0) { Write-Host "compiler build failed"; exit 1 }
@@ -32,8 +33,8 @@ Get-ChildItem -LiteralPath (Join-Path $root "cases") -Filter *.fnc | Sort-Object
     $name = [System.IO.Path]::GetFileNameWithoutExtension($_.Name)
     $src = $_.FullName
     $cfile = Join-Path $build "$name.c"
-    $exe = Join-Path $build "$name.exe"
-    $expectedFile = Join-Path $root "cases\$name.expected"
+    $exe = Join-Path $build "$name$exeExt"
+    $expectedFile = Join-Path $root "cases/$name.expected"
 
     if ($name -like "freestanding_*") { $out = & $fennec --freestanding $src $cfile 2>&1 } else { $out = & $fennec $src $cfile 2>&1 }
     if ($LASTEXITCODE -ne 0) {
@@ -69,9 +70,9 @@ Get-ChildItem -LiteralPath (Join-Path $root "cases") -Filter *.fnc | Sort-Object
 }
 
 # Static library build + C header + C-host <-> Fennec round trip.
-$libsrc = Join-Path $root "lib\protocol.fnc"
-$libhost = Join-Path $root "lib\host.c"
-$libexpectedFile = Join-Path $root "lib\host.expected"
+$libsrc = Join-Path $root "lib/protocol.fnc"
+$libhost = Join-Path $root "lib/host.c"
+$libexpectedFile = Join-Path $root "lib/host.expected"
 $libdir = Join-Path $build "lib"
 New-Item -ItemType Directory -Path $libdir -Force | Out-Null
 $libout = Join-Path $libdir "protocol.a"
@@ -80,7 +81,7 @@ if ($LASTEXITCODE -ne 0) {
     Write-Host "FAIL lib_static (fennec lib): $out"
     $fail++
 } else {
-    $libexe = Join-Path $libdir "host.exe"
+    $libexe = Join-Path $libdir "host$exeExt"
     $cc = gcc -std=c11 -Wall -Wextra -I $libdir $libhost $libout -o $libexe -lm 2>&1
     if ($LASTEXITCODE -ne 0) {
         Write-Host "FAIL lib_static (gcc): $cc"
@@ -106,16 +107,16 @@ if ($LASTEXITCODE -ne 0) {
 # Reference Modbus RTU/TCP component: C header + static library + fuzz harness.
 $mbdir = Join-Path $build "modbus"
 New-Item -ItemType Directory -Path $mbdir -Force | Out-Null
-$mbsrc = Join-Path $proj "lib\modbus.fncx"
-$mbfuzz = Join-Path $root "modbus\fuzz.c"
-$mbexp = Join-Path $root "modbus\fuzz.expected"
+$mbsrc = Join-Path $proj "lib/modbus.fncx"
+$mbfuzz = Join-Path $root "modbus/fuzz.c"
+$mbexp = Join-Path $root "modbus/fuzz.expected"
 $mbout = Join-Path $mbdir "modbus.a"
 $out = & $fennec lib $mbsrc -o $mbout 2>&1
 if ($LASTEXITCODE -ne 0) {
     Write-Host "FAIL modbus_fuzz (fennec lib): $out"
     $fail++
 } else {
-    $mbexe = Join-Path $mbdir "fuzz.exe"
+    $mbexe = Join-Path $mbdir "fuzz$exeExt"
     $cc = gcc -std=c11 -O2 -Wall -Wextra -I $mbdir $mbfuzz $mbout -o $mbexe -lm 2>&1
     if ($LASTEXITCODE -ne 0) {
         Write-Host "FAIL modbus_fuzz (gcc): $cc"
@@ -141,16 +142,16 @@ if ($LASTEXITCODE -ne 0) {
 # Reference OTA/config TLV component: C header + static library + fuzz harness.
 $otadir = Join-Path $build "ota"
 New-Item -ItemType Directory -Path $otadir -Force | Out-Null
-$otasrc = Join-Path $proj "lib\ota.fncx"
-$otafuzz = Join-Path $root "ota\fuzz.c"
-$otaexp = Join-Path $root "ota\fuzz.expected"
+$otasrc = Join-Path $proj "lib/ota.fncx"
+$otafuzz = Join-Path $root "ota/fuzz.c"
+$otaexp = Join-Path $root "ota/fuzz.expected"
 $otaout = Join-Path $otadir "ota.a"
 $out = & $fennec lib $otasrc -o $otaout 2>&1
 if ($LASTEXITCODE -ne 0) {
     Write-Host "FAIL ota_fuzz (fennec lib): $out"
     $fail++
 } else {
-    $otaexe = Join-Path $otadir "fuzz.exe"
+    $otaexe = Join-Path $otadir "fuzz$exeExt"
     $cc = gcc -std=c11 -O2 -Wall -Wextra -I $otadir $otafuzz $otaout -o $otaexe -lm 2>&1
     if ($LASTEXITCODE -ne 0) {
         Write-Host "FAIL ota_fuzz (gcc): $cc"
@@ -173,13 +174,83 @@ if ($LASTEXITCODE -ne 0) {
     }
 }
 
+# Reference COBS/SLIP framing component: static library + deterministic fuzz.
+$frmdir = Join-Path $build "framing"
+New-Item -ItemType Directory -Path $frmdir -Force | Out-Null
+$frmsrc = Join-Path $proj "lib/framing.fncx"
+$frmfuzz = Join-Path $root "framing/fuzz.c"
+$frmexp = Join-Path $root "framing/fuzz.expected"
+$frmout = Join-Path $frmdir "framing.a"
+$out = & $fennec lib $frmsrc -o $frmout 2>&1
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "FAIL framing_fuzz (fennec lib): $out"
+    $fail++
+} else {
+    $frmexe = Join-Path $frmdir "fuzz$exeExt"
+    $cc = gcc -std=c11 -O2 -Wall -Wextra -I $frmdir $frmfuzz $frmout -o $frmexe -lm 2>&1
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "FAIL framing_fuzz (gcc): $cc"
+        $fail++
+    } elseif ($cc) {
+        Write-Host "FAIL framing_fuzz (gcc warnings): $cc"
+        $fail++
+    } else {
+        $actual = Normalize (& $frmexe 200000 2>&1 | Out-String)
+        $expected = Normalize (Get-Content -LiteralPath $frmexp -Raw)
+        if ($actual -ne $expected) {
+            Write-Host "FAIL framing_fuzz (output mismatch)"
+            Write-Host "  expected: '$expected'"
+            Write-Host "  actual:   '$actual'"
+            $fail++
+        } else {
+            Write-Host "ok   framing_fuzz"
+            $pass++
+        }
+    }
+}
+
+# Modbus TCP byte-stream reassembler: static library + deterministic fuzz.
+$msdir = Join-Path $build "modbus_stream"
+New-Item -ItemType Directory -Path $msdir -Force | Out-Null
+$mssrc = Join-Path $proj "lib/modbus_stream.fncx"
+$msfuzz = Join-Path $root "modbus_stream/fuzz.c"
+$msexp = Join-Path $root "modbus_stream/fuzz.expected"
+$msout = Join-Path $msdir "modbus_stream.a"
+$out = & $fennec lib $mssrc -o $msout 2>&1
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "FAIL modbus_stream_fuzz (fennec lib): $out"
+    $fail++
+} else {
+    $msexe = Join-Path $msdir "fuzz$exeExt"
+    $cc = gcc -std=c11 -O2 -Wall -Wextra -I $msdir $msfuzz $msout -o $msexe -lm 2>&1
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "FAIL modbus_stream_fuzz (gcc): $cc"
+        $fail++
+    } elseif ($cc) {
+        Write-Host "FAIL modbus_stream_fuzz (gcc warnings): $cc"
+        $fail++
+    } else {
+        $actual = Normalize (& $msexe 2>&1 | Out-String)
+        $expected = Normalize (Get-Content -LiteralPath $msexp -Raw)
+        if ($actual -ne $expected) {
+            Write-Host "FAIL modbus_stream_fuzz (output mismatch)"
+            Write-Host "  expected: '$expected'"
+            Write-Host "  actual:   '$actual'"
+            $fail++
+        } else {
+            Write-Host "ok   modbus_stream_fuzz"
+            $pass++
+        }
+    }
+}
+
 # Bare-metal cross-compilation + QEMU runs (Cortex-M3 and RV32).
 # Toolchains are looked up on PATH, with the common MSYS2 install added as fallback.
 foreach ($d in @("C:\msys64\ucrt64\bin", "C:\msys64\mingw64\bin")) {
     if (Test-Path -LiteralPath $d) { $env:Path = "$d;$env:Path" }
 }
-$crosssrc = Join-Path $root "targets\cross.fnc"
-$crossexp = Join-Path $root "targets\cross.expected"
+$crosssrc = Join-Path $root "targets/cross.fnc"
+$crossexp = Join-Path $root "targets/cross.expected"
 $crossdir = Join-Path $build "targets"
 New-Item -ItemType Directory -Path $crossdir -Force | Out-Null
 $crossCases = @(
@@ -228,10 +299,14 @@ foreach ($case in $crossCases) {
 $minimaldir = Join-Path $build "minimal"
 New-Item -ItemType Directory -Path $minimaldir -Force | Out-Null
 $minimalCases = @(
-    @{ name = "minimal_modbus"; stem = "modbus"; src = (Join-Path $proj "lib\modbus.fncx");
-       host = (Join-Path $root "minimal\modbus_host.c"); expected = (Join-Path $root "minimal\modbus.expected") },
-    @{ name = "minimal_ota"; stem = "ota"; src = (Join-Path $proj "lib\ota.fncx");
-       host = (Join-Path $root "minimal\ota_host.c"); expected = (Join-Path $root "minimal\ota.expected") }
+    @{ name = "minimal_modbus"; stem = "modbus"; src = (Join-Path $proj "lib/modbus.fncx");
+       host = (Join-Path $root "minimal/modbus_host.c"); expected = (Join-Path $root "minimal/modbus.expected") },
+    @{ name = "minimal_ota"; stem = "ota"; src = (Join-Path $proj "lib/ota.fncx");
+       host = (Join-Path $root "minimal/ota_host.c"); expected = (Join-Path $root "minimal/ota.expected") },
+    @{ name = "minimal_framing"; stem = "framing"; src = (Join-Path $proj "lib/framing.fncx");
+       host = (Join-Path $root "framing/host.c"); expected = (Join-Path $root "framing/host.expected") },
+    @{ name = "minimal_modbus_stream"; stem = "modbus_stream"; src = (Join-Path $proj "lib/modbus_stream.fncx");
+       host = (Join-Path $root "modbus_stream/host.c"); expected = (Join-Path $root "modbus_stream/host.expected") }
 )
 foreach ($mc in $minimalCases) {
     $lib = Join-Path $minimaldir ($mc.stem + ".a")
@@ -265,7 +340,7 @@ foreach ($mc in $minimalCases) {
         $fail++
         continue
     }
-    $exe = Join-Path $minimaldir ($mc.stem + "_host.exe")
+    $exe = Join-Path $minimaldir ($mc.stem + "_host" + $exeExt)
     $cc = gcc -std=c11 -O2 -Wall -Wextra -I $minimaldir $mc.host $lib -o $exe -lm 2>&1
     if ($LASTEXITCODE -ne 0 -or $cc) {
         Write-Host "FAIL $($mc.name) (host compile): $cc"
@@ -290,12 +365,16 @@ foreach ($mc in $minimalCases) {
 $kdir = Join-Path $build "kernel"
 New-Item -ItemType Directory -Path $kdir -Force | Out-Null
 $kernelCases = @(
-    @{ name = "kernel_modbus"; stem = "modbus"; src = (Join-Path $proj "lib\modbus.fncx");
-       host = (Join-Path $root "kernel\modbus_host.c"); expected = (Join-Path $root "minimal\modbus.expected") },
-    @{ name = "kernel_ota"; stem = "ota"; src = (Join-Path $proj "lib\ota.fncx");
-       host = (Join-Path $root "kernel\ota_host.c"); expected = (Join-Path $root "minimal\ota.expected") },
-    @{ name = "kernel_atomics"; stem = "atomics"; src = (Join-Path $root "kernel\atomics.fncx");
-       host = (Join-Path $root "kernel\atomics_host.c"); expected = (Join-Path $root "kernel\atomics.expected") }
+    @{ name = "kernel_modbus"; stem = "modbus"; src = (Join-Path $proj "lib/modbus.fncx");
+       host = (Join-Path $root "kernel/modbus_host.c"); expected = (Join-Path $root "minimal/modbus.expected") },
+    @{ name = "kernel_ota"; stem = "ota"; src = (Join-Path $proj "lib/ota.fncx");
+       host = (Join-Path $root "kernel/ota_host.c"); expected = (Join-Path $root "minimal/ota.expected") },
+    @{ name = "kernel_atomics"; stem = "atomics"; src = (Join-Path $root "kernel/atomics.fncx");
+       host = (Join-Path $root "kernel/atomics_host.c"); expected = (Join-Path $root "kernel/atomics.expected") },
+    @{ name = "kernel_framing"; stem = "framing"; src = (Join-Path $proj "lib/framing.fncx");
+       host = (Join-Path $root "framing/host.c"); expected = (Join-Path $root "framing/host.expected") },
+    @{ name = "kernel_modbus_stream"; stem = "modbus_stream"; src = (Join-Path $proj "lib/modbus_stream.fncx");
+       host = (Join-Path $root "modbus_stream/host.c"); expected = (Join-Path $root "modbus_stream/host.expected") }
 )
 foreach ($kc in $kernelCases) {
     $lib = Join-Path $kdir ($kc.stem + ".a")
@@ -335,7 +414,7 @@ foreach ($kc in $kernelCases) {
         $fail++
         continue
     }
-    $exe = Join-Path $kdir ($kc.stem + "_host.exe")
+    $exe = Join-Path $kdir ($kc.stem + "_host" + $exeExt)
     $cc = gcc -std=c11 -O2 -Wall -Wextra -I $kdir $kc.host $lib -o $exe -lm 2>&1
     if ($LASTEXITCODE -ne 0 -or $cc) {
         Write-Host "FAIL $($kc.name) (host compile): $cc"
@@ -352,6 +431,47 @@ foreach ($kc in $kernelCases) {
     } else {
         Write-Host "ok   $($kc.name)"
         $pass++
+    }
+}
+
+# Industrial C/Fennec gateway example: kernel-profile bridge library built
+# from the framing, Modbus and stream components, called from a C host.
+$ibdir = Join-Path $build "industrial_bridge"
+New-Item -ItemType Directory -Path $ibdir -Force | Out-Null
+$ibsrc = Join-Path $proj "examples/industrial_bridge/bridge.fncx"
+$ibhost = Join-Path $root "industrial_bridge/host.c"
+$ibexp = Join-Path $root "industrial_bridge/host.expected"
+$iblib = Join-Path $ibdir "bridge.a"
+$out = & $fennec lib $ibsrc -o $iblib --kernel 2>&1
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "FAIL industrial_bridge (fennec lib): $out"
+    $fail++
+} else {
+    $ibc = Join-Path $ibdir "bridge.c"
+    $ibobj = Join-Path $ibdir "bridge.o"
+    $cc = gcc -std=c11 -O2 -Wall -Wextra -ffreestanding -c $ibc -o $ibobj 2>&1
+    if ($LASTEXITCODE -ne 0 -or $cc) {
+        Write-Host "FAIL industrial_bridge (generated C): $cc"
+        $fail++
+    } else {
+        $ibexe = Join-Path $ibdir "host$exeExt"
+        $cc = gcc -std=c11 -O2 -Wall -Wextra -I $ibdir $ibhost $iblib -o $ibexe -lm 2>&1
+        if ($LASTEXITCODE -ne 0 -or $cc) {
+            Write-Host "FAIL industrial_bridge (host): $cc"
+            $fail++
+        } else {
+            $actual = Normalize (& $ibexe 2>&1 | Out-String)
+            $expected = Normalize (Get-Content -LiteralPath $ibexp -Raw)
+            if ($actual -ne $expected) {
+                Write-Host "FAIL industrial_bridge (output mismatch)"
+                Write-Host "  expected: '$expected'"
+                Write-Host "  actual:   '$actual'"
+                $fail++
+            } else {
+                Write-Host "ok   industrial_bridge"
+                $pass++
+            }
+        }
     }
 }
 

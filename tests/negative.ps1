@@ -7,11 +7,12 @@ $ErrorActionPreference = "Continue"
 
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 $proj = Split-Path -Parent $root
-$fennec = Join-Path $proj "fennec.exe"
-$build = Join-Path $root "build\neg"
+$exeExt = if ($env:OS -eq "Windows_NT") { ".exe" } else { "" }
+$fennec = Join-Path $proj "fennec$exeExt"
+$build = Join-Path $root "build/neg"
 
 if (-not (Test-Path -LiteralPath $fennec)) {
-    Write-Host "fennec.exe not found; run tests\run.ps1 first"
+    Write-Host "fennec$exeExt not found; run tests/run.ps1 first"
     exit 1
 }
 
@@ -33,7 +34,7 @@ foreach ($file in $negs) {
             $fail++
             continue
         }
-        $exe = Join-Path $build ($name + ".exe")
+        $exe = Join-Path $build ($name + $exeExt)
         gcc -std=c11 -Wall -Wextra $cfile -o $exe -lm 2>$null | Out-Null
         if ($LASTEXITCODE -ne 0) {
             Write-Host "FAIL $name (gcc failed)"
@@ -76,6 +77,23 @@ if (Test-Path -LiteralPath $kdir) {
             $fail++
         }
     }
+}
+
+$diagFile = Join-Path $build "diag.fnc"
+$diagOut = Join-Path $build "diag.c"
+Set-Content -LiteralPath $diagFile -Encoding Ascii -Value @(
+    'func main() {',
+    '    let x: int = "bad"',
+    '}'
+)
+$diag = & $fennec $diagFile $diagOut 2>&1 | Out-String
+if ($LASTEXITCODE -ne 0 -and $diag -match 'diag\.fnc:2:1: error:' -and
+    $diag -match 'let x: int = "bad"' -and $diag -match '\|\s*\^') {
+    Write-Host "ok   diag_excerpt (line, source and caret)"
+    $pass++
+} else {
+    Write-Host "FAIL diag_excerpt (missing source excerpt or caret): $diag"
+    $fail++
 }
 
 Write-Host ""

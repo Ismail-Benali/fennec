@@ -1,0 +1,82 @@
+/* Allocation-free Modbus TCP byte-stream reassembler (MBAP framing). */
+enum ModbusStreamError |>
+    BadProtocol
+    BadLength
+    Overflow
+    NoSpace
+    FramePending
+    NoFrame
+<|
+
+struct ModbusTcpStream |>
+    buf: array<u8, 260>
+    len: i32
+    expected: i32
+    ready: i32
+<|
+
+func modbus_stream_new() -> ModbusTcpStream |>
+    return ModbusTcpStream{ buf: [0 as u8; 260], len: 0, expected: 0, ready: 0 }
+<|
+
+func modbus_stream_reset(ptr<ModbusTcpStream> s) |>
+    unsafe |>
+        s.len = 0
+        s.expected = 0
+        s.ready = 0
+    <|
+<|
+
+func modbus_stream_pending(ptr<ModbusTcpStream> s) -> i32 |>
+    return s.len
+<|
+
+func modbus_stream_frame_len(ptr<ModbusTcpStream> s) -> i32 |>
+    if s.ready == 0 |> return 0 <|
+    return s.expected
+<|
+
+func modbus_stream_feed(ptr<ModbusTcpStream> s, u8 b) -> Result<i32, ModbusStreamError> |>
+    unsafe |>
+        if s.ready != 0 |> return Err(ModbusStreamError.FramePending) <|
+        if s.len >= 260 |>
+            modbus_stream_reset(s)
+            return Err(ModbusStreamError.Overflow)
+        <|
+        s.buf[s.len] = b
+        s.len = s.len + 1
+        if s.expected == 0 && s.len == 6 |>
+            let proto: i32 = ((s.buf[2] as i32) << 8) | (s.buf[3] as i32)
+            if proto != 0 |>
+                modbus_stream_reset(s)
+                return Err(ModbusStreamError.BadProtocol)
+            <|
+            let mlen: i32 = ((s.buf[4] as i32) << 8) | (s.buf[5] as i32)
+            if mlen < 2 || mlen > 254 |>
+                modbus_stream_reset(s)
+                return Err(ModbusStreamError.BadLength)
+            <|
+            s.expected = 6 + mlen
+        <|
+        if s.expected > 0 && s.len == s.expected |>
+            s.ready = 1
+            return Ok(1)
+        <|
+        return Ok(0)
+    <|
+<|
+
+func modbus_stream_take(ptr<ModbusTcpStream> s, slice<u8> out) -> Result<i32, ModbusStreamError> |>
+    unsafe |>
+        if s.ready == 0 |> return Err(ModbusStreamError.NoFrame) <|
+        if len(out) < s.expected |> return Err(ModbusStreamError.NoSpace) <|
+        let n: i32 = s.expected
+        let i: i32 = 0
+        while i < n |>
+            out[i] = s.buf[i]
+            i = i + 1
+        <|
+        modbus_stream_reset(s)
+        return Ok(n)
+    <|
+<|

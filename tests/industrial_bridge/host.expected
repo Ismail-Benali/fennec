@@ -1,0 +1,9 @@
+legacy_slip ok=1 len=9
+legacy_slip_bytes=010300000001840AC0
+serial_to_tcp ok=1 len=12 err=0
+tcp_bytes=123400000006010300000001
+tcp_ready=1 frame_len=12 pending=12
+tcp_to_serial ok=1 len=9 err=0
+response_slip_bytes=01030000002AC415C0
+after_take pending=0
+empty ok=0 err=4

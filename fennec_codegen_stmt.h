@@ -307,16 +307,17 @@ static void gen_stmt(CG *g, Stmt *s) {
             for (int i = 0; i < s->u.match.narms; i++) {
                 MatchArm *arm = &s->u.match.arms[i];
                 if (arm->is_wild) {
-                    fprintf(g->out, "    default:\n");
+                    fprintf(g->out, "    default: {\n");
                 } else if (arm->enum_type) {
                     char *c = enum_const(arm->enum_type, arm->enum_item);
-                    fprintf(g->out, "    case %s:\n", c);
+                    fprintf(g->out, "    case %s: {\n", c);
                 } else {
                     long long v = arm->is_negative ? -arm->ival : arm->ival;
-                    fprintf(g->out, "    case %lld:\n", v);
+                    fprintf(g->out, "    case %lld: {\n", v);
                 }
                 for (int j = 0; j < arm->nbody; j++) gen_stmt(g, arm->body[j]);
                 fprintf(g->out, "        break;\n");
+                fprintf(g->out, "    }\n");
             }
             fprintf(g->out, "    }\n");
             break;

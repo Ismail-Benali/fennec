@@ -229,7 +229,8 @@ kernel code.
 Minimal runtime selection applies to `--freestanding` builds and all
 `fennec lib` builds. Only the includes, type definitions and helpers actually
 referenced by the component are emitted. Allocation-free components such as
-`lib/modbus.fncx` and `lib/ota.fncx` include only `<stdint.h>`, `<stdbool.h>`
+`lib/modbus.fncx`, `lib/ota.fncx`, `lib/framing.fncx` and
+`lib/modbus_stream.fncx` include only `<stdint.h>`, `<stdbool.h>`
 and `<stddef.h>`, contain no entry point, and use no libc allocation, stdio,
 file or formatting helpers. `tests/minimal/` builds those components with
 `--freestanding`, rejects forbidden tokens in the generated C, compiles it
@@ -278,8 +279,10 @@ Atomics, `asm`, `volatile`, `arena` scopes, `section`/`interrupt` attributes
 and allocation-free standard modules such as `lib/ring.fnc` remain available.
 The kernel profile does not prove that every emitted atomic or `asm` operation
 is legal on the target; verify the generated C and link map. `tests/kernel/`
-checks Modbus, OTA and atomics kernel libraries with C hosts and forbidden-token
-checks; `tests/kernel_negative/` checks the rejection list.
+checks Modbus, OTA, framing, Modbus stream and atomics kernel libraries with C
+hosts and forbidden-token checks; `tests/kernel_negative/` checks the
+rejection list. `tests/industrial_bridge/` exercises a kernel-profile gateway
+that combines framing, Modbus and stream parsing behind the C ABI.
 
 Checking the libc claim means checking the generated C and the link map, not
 just the Fennec source. `extern` declarations, imported C headers and linked
@@ -340,6 +343,7 @@ contract.
 6. Build the C host or bare-metal image with the same ABI and flags, and run
    sanitizers where the target supports them (ASan/UBSan on hosted builds).
    Run the deterministic fuzz/tests (`tests/modbus`, `tests/ota`,
+   `tests/framing`, `tests/modbus_stream`, `tests/industrial_bridge`,
    `tests/minimal`, `tests/kernel`, `tests/kernel_negative`) and add tests for
    every new parser or boundary.
 7. For bare-metal builds, verify `-nostdlib` and the link map: unresolved

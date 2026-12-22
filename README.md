@@ -19,7 +19,7 @@ alike. Fennec keeps the machine model and removes the worst of them:
 | Strings are glued-on `char *` arrays | `string` is a real type, `+` concatenates, `==` compares contents (not pointers) |
 | Manual `malloc`/`free` bookkeeping | Temporary values use an arena; `arena { ... }` scopes reclaim their allocations, and any remainder is freed at exit |
 | Name clashes with the C library | User functions are emitted as `fn_<name>` |
-| Cryptic errors | Every error is `file:line:col: error: ...` |
+| Cryptic errors | Every error is `file:line:col: error: ...`, followed by the source line and a caret |
 | Braces and boilerplate | Blocks use `|>` ... `<|`, semicolons are optional |
 
 Fennec is **transparent**: the generated C is plain, readable C you can inspect,
@@ -153,7 +153,8 @@ fennec lib component.fncx -o build/component.a --kernel
 
 Atomic builtins, raw `asm`, `volatile`, `arena` scopes and function
 `section`/`interrupt` attributes are available in kernel libraries. The
-allocation-free components `lib/modbus.fncx`, `lib/ota.fncx` and
+allocation-free components `lib/modbus.fncx`, `lib/ota.fncx`,
+`lib/framing.fncx`, `lib/modbus_stream.fncx` and
 `tests/kernel/atomics.fncx` are exercised by the kernel tests in
 `tests/run.ps1` and `tests/kernel_negative/`.
 
@@ -271,6 +272,56 @@ build/parse/validate/walk/find/value round-trips against an independent C TLV
 walker and CRC-32, header mutations, truncations, random frames and invalid
 TLV payloads. `tests/run.ps1` runs 200,000 iterations as `ota_fuzz`, and
 `tests/cases/ota.fnc` shows a Fennec caller.
+
+## Reference component: COBS/SLIP framing
+
+`lib/framing.fncx` provides allocation-free framing for legacy serial links:
+
+- `framing_cobs_max(input)`: worst-case COBS output size
+- `framing_cobs_encode/decode(input, out) -> Result<i32, FramingError>`
+- `framing_slip_encode/decode(input, out) -> Result<i32, FramingError>`
+
+Decoding validates truncated runs, zero COBS code bytes and unknown SLIP
+escapes. Too-small output buffers return `FramingError.NoSpace`. The component
+is used by the kernel, minimal-library and industrial bridge tests.
+
+`tests/framing/fuzz.c` checks 200,000 deterministic random COBS and SLIP
+round-trips against independent C encoders; `tests/run.ps1` runs it as
+`framing_fuzz`. `tests/cases/framing.fnc` is the Fennec caller.
+
+## Reference component: Modbus TCP stream reassembly
+
+`lib/modbus_stream.fncx` turns an arbitrary TCP byte stream into complete
+Modbus TCP frames without allocating:
+
+- `modbus_stream_new()` and `modbus_stream_reset(stream)`
+- `modbus_stream_feed(stream, byte) -> Result<i32, ModbusStreamError>`:
+  returns `Ok(1)` when one complete frame is ready
+- `modbus_stream_pending(stream)` / `modbus_stream_frame_len(stream)`
+- `modbus_stream_take(stream, out) -> Result<i32, ModbusStreamError>`:
+  copies the frame out and resets the state
+
+It validates MBAP protocol id 0 and lengths 2..254, rejects a second feed while
+a frame is pending, and recovers from malformed headers. The deterministic
+`tests/modbus_stream/fuzz.c` harness compares 50,000 mixed complete, truncated,
+malformed and random streams with an independent C reference implementation.
+
+## Industrial bridge example
+
+`examples/industrial_bridge/bridge.fncx` combines the three components into a
+kernel-profile gateway component: legacy SLIP-framed Modbus RTU is decoded and
+converted to Modbus TCP, while an upstream TCP byte stream is reassembled and
+converted back to SLIP-framed RTU. It is allocation-free and has no libc
+dependency:
+
+```bash
+fennec lib examples/industrial_bridge/bridge.fncx -o build/bridge.a --kernel
+gcc -std=c11 -I build tests/industrial_bridge/host.c build/bridge.a -o build/bridge
+./build/bridge
+```
+
+`tests/industrial_bridge/host.c` is the simulated C gateway host, and
+`tests/run.ps1` builds and checks it as `industrial_bridge`.
 
 Run both test suites with one command (Windows, PowerShell):
 
@@ -826,7 +877,8 @@ emits C from the already-checked AST.
 | `SAFETY.md` | Safety guarantees, trust boundaries and C audit guide |
 | `editors/vscode/` | VS Code syntax highlighting, language configuration and snippets |
 | `selfhost/lexer.fnc` | Fennec-written lexer (start of the self-hosted compiler) |
-| `lib/` | Fennec standard-library modules (`str.fnc`, `map.fnc`, `vec.fnc`, `string.fnc`, `path.fnc`, `io.fnc`, `ring.fnc`, `hex.fncx`, ...) and the reference `modbus.fncx` / `ota.fncx` components |
+| `lib/` | Fennec standard-library modules (`str.fnc`, `map.fnc`, `vec.fnc`, `string.fnc`, `path.fnc`, `io.fnc`, `ring.fnc`, `hex.fncx`, ...) and the reference `modbus.fncx` / `ota.fncx` / `framing.fncx` / `modbus_stream.fncx` components |
+| `examples/industrial_bridge/` | Kernel-profile SLIP/RTU <-> Modbus TCP gateway component |
 | `test.fnc`, `examples/` | Sample programs |
 | `targets/` | Bare-metal startup, linker scripts and UART/exit support per target |
 | `tests/cases/` | Golden tests (compile + run + compare output) |
@@ -834,6 +886,9 @@ emits C from the already-checked AST.
 | `tests/minimal/` | Allocation-free freestanding library checks and C hosts |
 | `tests/modbus/` | Deterministic Modbus RTU/TCP fuzz harness |
 | `tests/ota/` | Deterministic OTA/config TLV fuzz harness |
+| `tests/framing/` | COBS/SLIP fuzz harness and C host |
+| `tests/modbus_stream/` | Modbus TCP stream reassembly fuzz harness and C host |
+| `tests/industrial_bridge/` | C host for the industrial bridge example |
 | `tests/targets/` | Bare-metal cross-compile + QEMU test program |
 | `tests/kernel/` | Kernel-profile library + C host tests (Modbus, OTA, atomics) |
 | `tests/kernel_negative/` | Features rejected by `fennec lib --kernel` |
@@ -898,15 +953,22 @@ Fennec is an early but usable language. Implemented and tested:
   build and RTU<->TCP conversion, fuzzed deterministically through its C API
 - reference OTA/config TLV component `lib/ota.fncx`: allocation-free manifest
   and TLV parse/validate/find/build with CRC-32, plus a deterministic fuzzer
+- reference COBS/SLIP framing component `lib/framing.fncx` and Modbus TCP
+  stream reassembler `lib/modbus_stream.fncx`, both allocation-free and fuzzed
+- industrial bridge example combining the components in a kernel-profile
+  library called from a C host (`examples/industrial_bridge/`)
+- diagnostics include a source excerpt and caret in addition to
+  `file:line:col: error: message`
 - a unified driver: `fennec run`, `fennec check`, `fennec test`, `fennec build`,
   `fennec lib`, `fennec cross`
 
-Test suites: `tests/run.ps1` (48 golden outputs, 1 static-library link test,
-2 fuzz tests, 2 bare-metal QEMU targets when the cross tools are installed,
-2 minimal freestanding library tests and 3 kernel-profile library tests) and
-`tests/negative.ps1` (58 rejected programs, 8 run-time checks and 11
-kernel-profile rejections), or `fennec test`. Current baseline: 58 positive
-checks and 77 negative checks passing.
+Test suites: `tests/run.ps1` (golden outputs, the static-library link test,
+4 fuzz tests, bare-metal QEMU targets when the cross tools are installed,
+5 minimal freestanding library tests, 6 kernel-profile library tests and the
+industrial bridge example) and `tests/negative.ps1` (rejected programs,
+run-time checks, kernel-profile rejections and the diagnostic excerpt check),
+or `fennec test`. Current baseline: 68 positive checks and 82 negative checks
+passing.
 
 Still planned:
 

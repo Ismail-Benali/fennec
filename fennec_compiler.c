@@ -44,6 +44,66 @@ int fennec_error_collect = 0;
 int fennec_error_count = 0;
 jmp_buf fennec_error_jmp;
 
+typedef struct {
+    char *name;
+    char *text;
+} DiagSource;
+
+static DiagSource *g_diag_sources;
+static int g_ndiag_sources;
+static int g_diag_cap;
+
+static void diag_register_source(const char *name, const char *text) {
+    for (int i = 0; i < g_ndiag_sources; i++) {
+        if (!strcmp(g_diag_sources[i].name, name)) {
+            free(g_diag_sources[i].text);
+            g_diag_sources[i].text = xstrdup(text);
+            return;
+        }
+    }
+    if (g_ndiag_sources >= g_diag_cap) {
+        g_diag_cap = g_diag_cap ? g_diag_cap * 2 : 16;
+        g_diag_sources = (DiagSource *)xrealloc(
+            g_diag_sources, sizeof(DiagSource) * (size_t)g_diag_cap);
+    }
+    g_diag_sources[g_ndiag_sources].name = xstrdup(name);
+    g_diag_sources[g_ndiag_sources].text = xstrdup(text);
+    g_ndiag_sources++;
+}
+
+static const char *diag_source_for(const char *name) {
+    for (int i = 0; i < g_ndiag_sources; i++)
+        if (!strcmp(g_diag_sources[i].name, name))
+            return g_diag_sources[i].text;
+    return NULL;
+}
+
+static void diag_print_excerpt(const char *filename, int line, int col) {
+    const char *src = diag_source_for(filename);
+    if (!src || line <= 0) return;
+    const char *p = src;
+    int current = 1;
+    while (current < line && *p) {
+        if (*p == '\n') current++;
+        p++;
+    }
+    if (current != line) return;
+    const char *end = strchr(p, '\n');
+    size_t len = end ? (size_t)(end - p) : strlen(p);
+    while (len > 0 && p[len - 1] == '\r') len--;
+
+    char number[32];
+    int width = snprintf(number, sizeof(number), "%d", line);
+    fprintf(stderr, "  %*d | %.*s\n", width, line, (int)len, p);
+
+    int caret = col < 1 ? 1 : col;
+    if (len > 0 && caret > (int)len + 1) caret = (int)len + 1;
+    fprintf(stderr, "  %*s | ", width, "");
+    for (int i = 0; i < caret - 1 && i < (int)len; i++)
+        fputc(p[i] == '\t' ? '\t' : ' ', stderr);
+    fputs("^\n", stderr);
+}
+
 void fennec_error(int line, int col, const char *filename, const char *fmt, ...) {
     fflush(stdout);
     fprintf(stderr, "%s:%d:%d: error: ", filename, line, col);
@@ -52,6 +112,7 @@ void fennec_error(int line, int col, const char *filename, const char *fmt, ...)
     vfprintf(stderr, fmt, ap);
     va_end(ap);
     fputc('\n', stderr);
+    diag_print_excerpt(filename, line, col);
     if (fennec_error_collect) {
         fennec_error_count++;
         longjmp(fennec_error_jmp, 1);
@@ -100,6 +161,7 @@ static char *read_file(const char *path) {
     size_t got = fread(buf, 1, (size_t)size, f);
     buf[got] = '\0';
     fclose(f);
+    diag_register_source(path, buf);
     return buf;
 }
 

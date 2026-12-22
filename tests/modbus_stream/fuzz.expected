@@ -1,0 +1,1 @@
+modbus_stream fuzz ok iterations=50000 ready=10003 bad_protocol=9883 bad_length=9950 truncations=10005 random_bytes=127082 pending_errors=10003 take_errors=10005

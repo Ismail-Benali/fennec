@@ -1,0 +1,6 @@
+cobs n=5 bytes=3,17,34,2,51
+cobs dec=17,34,0,51 len=4
+slip n=5 bytes=17,34,0,51,192
+slip dec=17,34,0,51 len=4
+small err=2
+bad err=1

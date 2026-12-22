@@ -710,6 +710,15 @@ All diagnostics use the form:
 file:line:col: error: message
 ```
 
+When the source is available, the compiler follows the message with the
+offending source line and a caret marking the column:
+
+```
+file.fnc:2:1: error: cannot initialise 'x' (int) with string
+  2 |     let x: int = "bad"
+    | ^
+```
+
 The compiler stops at the first error and exits with status 1.
 
 ## 12. Static library builds
