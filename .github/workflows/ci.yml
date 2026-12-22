@@ -11,8 +11,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: msys2/setup-msys2@v2
+        id: msys2
         with:
           msystem: UCRT64
+          location: C:\msys64
           update: true
           install: >-
             mingw-w64-ucrt-x86_64-gcc
@@ -22,13 +24,13 @@ jobs:
       - name: Build compiler
         shell: pwsh
         run: |
-          $env:Path = "C:\msys64\ucrt64\bin;$env:Path"
+          $env:Path = "${{ steps.msys2.outputs.msys2-location }}\ucrt64\bin;$env:Path"
           cmd /c build.bat
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Positive, fuzz, minimal, kernel and QEMU tests
         shell: pwsh
         run: |
-          $env:Path = "C:\msys64\ucrt64\bin;$env:Path"
+          $env:Path = "${{ steps.msys2.outputs.msys2-location }}\ucrt64\bin;$env:Path"
           pwsh -NoProfile -File tests/run.ps1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           pwsh -NoProfile -File tests/negative.ps1
@@ -43,6 +45,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y gcc binutils qemu-system-arm qemu-system-misc gcc-arm-none-eabi
           sudo apt-get install -y gcc-riscv64-unknown-elf || true
+          sudo apt-get install -y qemu-system-riscv || true
       - name: Positive, fuzz, minimal, kernel and QEMU tests
         shell: pwsh
         run: |

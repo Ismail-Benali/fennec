@@ -246,7 +246,7 @@ if ($LASTEXITCODE -ne 0) {
 
 # Bare-metal cross-compilation + QEMU runs (Cortex-M3 and RV32).
 # Toolchains are looked up on PATH, with the common MSYS2 install added as fallback.
-foreach ($d in @("C:\msys64\ucrt64\bin", "C:\msys64\mingw64\bin")) {
+foreach ($d in @("C:\msys64\mingw64\bin", "C:\msys64\ucrt64\bin")) {
     if (Test-Path -LiteralPath $d) { $env:Path = "$d;$env:Path" }
 }
 $crosssrc = Join-Path $root "targets/cross.fnc"
