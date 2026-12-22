@@ -1,0 +1,1 @@
+modbus_gateway fuzz ok iterations=100000 requests=16812 local_exceptions=16678 responses_ok=33489 bad_responses=16677 timeouts=16590 resets=49926 random_streams=16560 pending_errors=66850 invalid_configs=6 replays=50080 partial_streams=16683

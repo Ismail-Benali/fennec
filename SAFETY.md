@@ -283,6 +283,25 @@ checks Modbus, OTA, framing, Modbus stream and atomics kernel libraries with C
 hosts and forbidden-token checks; `tests/kernel_negative/` checks the
 rejection list. `tests/industrial_bridge/` exercises a kernel-profile gateway
 that combines framing, Modbus and stream parsing behind the C ABI.
+`tests/modbus_gateway/` exercises the single-slave RS-485 RTU/TCP gateway case:
+the host must validate configuration, respect `gw_busy` when buffering new TCP
+requests, supply real serial timeouts, and implement RS-485 direction control;
+the component itself enforces the configured unit/register window, request
+lengths, response echo/byte-count checks, CRC validation and bounded retries
+before emitting TCP responses. It refuses new TCP input while a response is
+pending (`ResponsePending`), and `gw_reset` clears stream, transaction, retries
+and pending output. The gateway caches the last completed request by TCP
+transaction id, unit, function and exact request bytes and replays its response
+on an immediate retransmission; this prevents lost responses from duplicating
+writes, but only one completed transaction is retained, a different PDU with
+the same transaction id is treated as a new request, and `gw_reset` clears the
+cache. The host must enforce a timeout for partial MBAP frames using
+`gw_stream_pending` and reset stale input. `tests/modbus_gateway/fuzz.c` drives
+100,000 deterministic randomized operations across valid transactions, local
+exceptions, timeout sequences, corrupted responses, arbitrary byte streams,
+partial frames, duplicate replay and invalid configs; Linux CI also runs this
+harness under ASan/UBSan. Its fixed-size state is reentrant only when a
+separate `Gateway` value is owned by one execution context at a time.
 
 Checking the libc claim means checking the generated C and the link map, not
 just the Fennec source. `extern` declarations, imported C headers and linked
@@ -344,8 +363,8 @@ contract.
    sanitizers where the target supports them (ASan/UBSan on hosted builds).
    Run the deterministic fuzz/tests (`tests/modbus`, `tests/ota`,
    `tests/framing`, `tests/modbus_stream`, `tests/industrial_bridge`,
-   `tests/minimal`, `tests/kernel`, `tests/kernel_negative`) and add tests for
-   every new parser or boundary.
+   `tests/modbus_gateway`, `tests/minimal`, `tests/kernel`,
+   `tests/kernel_negative`) and add tests for every new parser or boundary.
 7. For bare-metal builds, verify `-nostdlib` and the link map: unresolved
    symbols should be only intended `extern` functions, target support and
    compiler runtime (`libgcc`). Check stack usage, interrupt safety and that

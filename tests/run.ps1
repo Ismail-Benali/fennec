@@ -475,6 +475,79 @@ if ($LASTEXITCODE -ne 0) {
     }
 }
 
+# Realistic single-slave RS-485 Modbus RTU <-> Modbus TCP gateway state
+# machine: explicit register map, mapping, retries, noise filtering and
+# synthesized Modbus exception responses behind the C ABI.
+$mgdir = Join-Path $build "modbus_gateway"
+New-Item -ItemType Directory -Path $mgdir -Force | Out-Null
+$mgsrc = Join-Path $proj "examples/modbus_gateway/gateway.fncx"
+$mghost = Join-Path $root "modbus_gateway/host.c"
+$mgexp = Join-Path $root "modbus_gateway/host.expected"
+$mglib = Join-Path $mgdir "gateway.a"
+$out = & $fennec lib $mgsrc -o $mglib --kernel 2>&1
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "FAIL modbus_gateway (fennec lib): $out"
+    $fail++
+} else {
+    $mgc = Join-Path $mgdir "gateway.c"
+    $mgobj = Join-Path $mgdir "gateway.o"
+    $cc = gcc -std=c11 -O2 -Wall -Wextra -ffreestanding -c $mgc -o $mgobj 2>&1
+    if ($LASTEXITCODE -ne 0 -or $cc) {
+        Write-Host "FAIL modbus_gateway (generated C): $cc"
+        $fail++
+    } else {
+        $mgexe = Join-Path $mgdir "host$exeExt"
+        $cc = gcc -std=c11 -O2 -Wall -Wextra -I $mgdir $mghost $mglib -o $mgexe -lm 2>&1
+        if ($LASTEXITCODE -ne 0 -or $cc) {
+            Write-Host "FAIL modbus_gateway (host): $cc"
+            $fail++
+        } else {
+            $actual = Normalize (& $mgexe 2>&1 | Out-String)
+            $expected = Normalize (Get-Content -LiteralPath $mgexp -Raw)
+            if ($actual -ne $expected) {
+                Write-Host "FAIL modbus_gateway (output mismatch)"
+                Write-Host "  expected: '$expected'"
+                Write-Host "  actual:   '$actual'"
+                $fail++
+            } else {
+                Write-Host "ok   modbus_gateway"
+                $pass++
+            }
+        }
+    }
+}
+
+# Deterministic fuzz harness for the RS-485 Modbus RTU/TCP gateway state machine.
+$mgfdir = Join-Path $build "fuzz_modbus_gateway"
+New-Item -ItemType Directory -Path $mgfdir -Force | Out-Null
+$mgflib = Join-Path $mgfdir "gateway.a"
+$out = & $fennec lib $mgsrc -o $mgflib --kernel 2>&1
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "FAIL modbus_gateway_fuzz (fennec lib): $out"
+    $fail++
+} else {
+    $mgffuzz = Join-Path $root "modbus_gateway/fuzz.c"
+    $mgfexp = Join-Path $root "modbus_gateway/fuzz.expected"
+    $mgfexe = Join-Path $mgfdir "fuzz$exeExt"
+    $cc = gcc -std=c11 -O2 -Wall -Wextra -I $mgfdir $mgffuzz $mgflib -o $mgfexe -lm 2>&1
+    if ($LASTEXITCODE -ne 0 -or $cc) {
+        Write-Host "FAIL modbus_gateway_fuzz (gcc): $cc"
+        $fail++
+    } else {
+        $actual = Normalize (& $mgfexe 2>&1 | Out-String)
+        $expected = Normalize (Get-Content -LiteralPath $mgfexp -Raw)
+        if ($actual -ne $expected) {
+            Write-Host "FAIL modbus_gateway_fuzz (output mismatch)"
+            Write-Host "  expected: '$expected'"
+            Write-Host "  actual:   '$actual'"
+            $fail++
+        } else {
+            Write-Host "ok   modbus_gateway_fuzz"
+            $pass++
+        }
+    }
+}
+
 Write-Host ""
 Write-Host "$pass passed, $fail failed"
 if ($fail -ne 0) { exit 1 }

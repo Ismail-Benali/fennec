@@ -1,0 +1,345 @@
+import lib.modbus
+import lib.modbus_stream
+
+enum GwError |>
+    InvalidConfig
+    Busy
+    NoTransaction
+    NoSpace
+    BadRequest
+    BadResponse
+    NothingReady
+    ResponsePending
+<|
+
+struct Gateway |>
+    valid: bool
+    tcp_unit: u8
+    rtu_address: u8
+    base: i32
+    max_registers: i32
+    max_retries: i32
+    transaction: u16
+    function: u8
+    qty: i32
+    expected_len: i32
+    retries: i32
+    busy: bool
+    tcp: ModbusTcpStream
+    rtu_req: array<u8, 260>
+    rtu_req_len: i32
+    tcp_out: array<u8, 260>
+    tcp_out_len: i32
+    last_valid: bool
+    last_tid: u16
+    last_unit: u8
+    last_function: u8
+    last_data: array<u8, 260>
+    last_data_len: i32
+    last_resp: array<u8, 260>
+    last_resp_len: i32
+<|
+
+func gw_config_ok(u8 tcp_unit, u8 rtu_address, i32 base, i32 max_registers, i32 max_retries) -> bool |>
+    if (tcp_unit as i32) > 247 |> return false <|
+    if (rtu_address as i32) < 1 || (rtu_address as i32) > 247 |> return false <|
+    if base < 0 || base > 65535 |> return false <|
+    if max_registers < 1 || max_registers > 123 |> return false <|
+    if base + max_registers > 65536 |> return false <|
+    if max_retries < 0 || max_retries > 10 |> return false <|
+    return true
+<|
+
+func gw_new(u8 tcp_unit, u8 rtu_address, i32 base, i32 max_registers, i32 max_retries) -> Gateway |>
+    let valid: bool = gw_config_ok(tcp_unit, rtu_address, base, max_registers, max_retries)
+    return Gateway{
+        valid: valid,
+        tcp_unit: tcp_unit,
+        rtu_address: rtu_address,
+        base: base,
+        max_registers: max_registers,
+        max_retries: max_retries,
+        transaction: 0 as u16,
+        function: 0 as u8,
+        qty: 0,
+        expected_len: 0,
+        retries: 0,
+        busy: false,
+        tcp: modbus_stream_new(),
+        rtu_req: [0 as u8; 260],
+        rtu_req_len: 0,
+        tcp_out: [0 as u8; 260],
+        tcp_out_len: 0,
+        last_valid: false,
+        last_tid: 0 as u16,
+        last_unit: 0 as u8,
+        last_function: 0 as u8,
+        last_data: [0 as u8; 260],
+        last_data_len: 0,
+        last_resp: [0 as u8; 260],
+        last_resp_len: 0
+    }
+<|
+
+func gw_busy(ptr<Gateway> g) -> bool |>
+    unsafe |> return g.busy <|
+<|
+
+func gw_retries(ptr<Gateway> g) -> i32 |>
+    unsafe |> return g.retries <|
+<|
+
+func gw_stream_pending(ptr<Gateway> g) -> i32 |>
+    unsafe |> return modbus_stream_pending(&g.tcp) <|
+<|
+
+func gw_cache(ptr<Gateway> g, u16 tid, u8 unit, u8 function, slice<u8> reqdata, slice<u8> resp) -> void |>
+    unsafe |>
+        let n: i32 = len(reqdata)
+        if n > 260 |> n = 260 <|
+        let i: i32 = 0
+        while i < n |>
+            g.last_data[i] = reqdata[i]
+            i = i + 1
+        <|
+        g.last_data_len = n
+        g.last_tid = tid
+        g.last_unit = unit
+        g.last_function = function
+        let rn: i32 = len(resp)
+        if rn > 260 |> rn = 260 <|
+        i = 0
+        while i < rn |>
+            g.last_resp[i] = resp[i]
+            i = i + 1
+        <|
+        g.last_resp_len = rn
+        g.last_valid = true
+    <|
+<|
+
+func gw_is_duplicate(ptr<Gateway> g, u16 tid, u8 unit, u8 function, slice<u8> reqdata) -> bool |>
+    unsafe |>
+        if !g.last_valid |> return false <|
+        if g.last_tid != tid || g.last_unit != unit || g.last_function != function |> return false <|
+        if len(reqdata) != g.last_data_len |> return false <|
+        let i: i32 = 0
+        while i < len(reqdata) |>
+            if reqdata[i] != g.last_data[i] |> return false <|
+            i = i + 1
+        <|
+        return true
+    <|
+<|
+
+func gw_replay(ptr<Gateway> g) -> Result<i32, GwError> |>
+    unsafe |>
+        if g.last_resp_len <= 0 |> return Err(GwError.NothingReady) <|
+        let i: i32 = 0
+        while i < g.last_resp_len |>
+            g.tcp_out[i] = g.last_resp[i]
+            i = i + 1
+        <|
+        g.tcp_out_len = g.last_resp_len
+        return Ok(2)
+    <|
+<|
+
+func gw_reset(ptr<Gateway> g) -> void |>
+    unsafe |>
+        modbus_stream_reset(&g.tcp)
+        g.transaction = 0 as u16
+        g.function = 0 as u8
+        g.qty = 0
+        g.expected_len = 0
+        g.retries = 0
+        g.busy = false
+        g.rtu_req_len = 0
+        g.tcp_out_len = 0
+        g.last_valid = false
+        g.last_data_len = 0
+        g.last_resp_len = 0
+    <|
+<|
+
+func gw_request_error(i32 base, i32 max_registers, u8 function, slice<u8> data) -> u8 |>
+    let f: i32 = function as i32
+    if f != 3 && f != 4 && f != 6 && f != 16 |> return 1 as u8 <|
+    let dlen: i32 = len(data)
+    if f == 3 || f == 4 |>
+        if dlen != 4 |> return 3 as u8 <|
+        let addr: i32 = ((data[0] as i32) << 8) | (data[1] as i32)
+        let qty: i32 = ((data[2] as i32) << 8) | (data[3] as i32)
+        if qty < 1 || qty > max_registers |> return 3 as u8 <|
+        if addr < base || addr + qty > base + max_registers |> return 2 as u8 <|
+        return 0 as u8
+    <|
+    if f == 6 |>
+        if dlen != 4 |> return 3 as u8 <|
+        let addr: i32 = ((data[0] as i32) << 8) | (data[1] as i32)
+        if addr < base || addr >= base + max_registers |> return 2 as u8 <|
+        return 0 as u8
+    <|
+    if dlen < 6 |> return 3 as u8 <|
+    let addr: i32 = ((data[0] as i32) << 8) | (data[1] as i32)
+    let qty: i32 = ((data[2] as i32) << 8) | (data[3] as i32)
+    let byte_count: i32 = data[4] as i32
+    if qty < 1 || qty > max_registers || qty > 123 |> return 3 as u8 <|
+    if byte_count != qty * 2 || dlen != 5 + byte_count |> return 3 as u8 <|
+    if addr < base || addr + qty > base + max_registers |> return 2 as u8 <|
+    return 0 as u8
+<|
+
+func gw_make_exception(ptr<Gateway> g, u16 tid, u8 unit, u8 function, u8 code) -> void |>
+    unsafe |>
+        let t: i32 = tid as i32
+        g.tcp_out[0] = ((t >> 8) & 255) as u8
+        g.tcp_out[1] = (t & 255) as u8
+        g.tcp_out[2] = 0 as u8
+        g.tcp_out[3] = 0 as u8
+        g.tcp_out[4] = 0 as u8
+        g.tcp_out[5] = 3 as u8
+        g.tcp_out[6] = unit
+        g.tcp_out[7] = (((function as i32) | 128) & 255) as u8
+        g.tcp_out[8] = code
+        g.tcp_out_len = 9
+    <|
+<|
+
+func gw_feed_tcp(ptr<Gateway> g, u8 b) -> Result<i32, GwError> |>
+    unsafe |>
+        if !g.valid |> return Err(GwError.InvalidConfig) <|
+        if g.tcp_out_len > 0 |> return Err(GwError.ResponsePending) <|
+        if g.busy |> return Err(GwError.Busy) <|
+        let fr: Result<i32, ModbusStreamError> = modbus_stream_feed(&g.tcp, b)
+        if !fr.ok |> return Err(GwError.BadRequest) <|
+        if fr.val == 0 |> return Ok(0) <|
+        let tcpbuf: array<u8, 260> = [0 as u8; 260]
+        let taken: Result<i32, ModbusStreamError> = modbus_stream_take(&g.tcp, tcpbuf[0..260])
+        if !taken.ok |> return Err(GwError.BadRequest) <|
+        let parsed: Result<ModbusTcp, ModbusError> = modbus_tcp_parse(tcpbuf[0..taken.val])
+        if !parsed.ok |> return Err(GwError.BadRequest) <|
+        let req: ModbusTcp = parsed.val
+        if gw_is_duplicate(g, req.transaction, req.unit, req.function, req.data) |>
+            return gw_replay(g)
+        <|
+        if req.unit != g.tcp_unit |>
+            gw_make_exception(g, req.transaction, req.unit, req.function, 11 as u8)
+            gw_cache(g, req.transaction, req.unit, req.function, req.data, g.tcp_out[0..9])
+            return Ok(2)
+        <|
+        let err: u8 = gw_request_error(g.base, g.max_registers, req.function, req.data)
+        if err != 0 as u8 |>
+            gw_make_exception(g, req.transaction, req.unit, req.function, err)
+            gw_cache(g, req.transaction, req.unit, req.function, req.data, g.tcp_out[0..9])
+            return Ok(2)
+        <|
+        let built: Result<i32, ModbusError> = modbus_rtu_build(g.rtu_address, req.function, req.data, g.rtu_req[0..260])
+        if !built.ok |>
+            if built.err == ModbusError.NoSpace |> return Err(GwError.NoSpace) <|
+            return Err(GwError.BadRequest)
+        <|
+        g.transaction = req.transaction
+        g.function = req.function
+        g.rtu_req_len = built.val
+        g.retries = 0
+        g.tcp_out_len = 0
+        let f: i32 = req.function as i32
+        if f == 3 || f == 4 |>
+            let qty: i32 = ((req.data[2] as i32) << 8) | (req.data[3] as i32)
+            g.qty = qty
+            g.expected_len = 5 + qty * 2
+        <| else |>
+            g.qty = 0
+            g.expected_len = 8
+        <|
+        g.busy = true
+        return Ok(1)
+    <|
+<|
+
+func gw_take_serial(ptr<Gateway> g, slice<u8> out) -> Result<i32, GwError> |>
+    unsafe |>
+        if !g.valid |> return Err(GwError.InvalidConfig) <|
+        if !g.busy |> return Err(GwError.NoTransaction) <|
+        if len(out) < g.rtu_req_len |> return Err(GwError.NoSpace) <|
+        let i: i32 = 0
+        while i < g.rtu_req_len |>
+            out[i] = g.rtu_req[i]
+            i = i + 1
+        <|
+        return Ok(g.rtu_req_len)
+    <|
+<|
+
+func gw_take_tcp(ptr<Gateway> g, slice<u8> out) -> Result<i32, GwError> |>
+    unsafe |>
+        if !g.valid |> return Err(GwError.InvalidConfig) <|
+        if g.tcp_out_len <= 0 |> return Err(GwError.NothingReady) <|
+        if len(out) < g.tcp_out_len |> return Err(GwError.NoSpace) <|
+        let n: i32 = g.tcp_out_len
+        let i: i32 = 0
+        while i < n |>
+            out[i] = g.tcp_out[i]
+            i = i + 1
+        <|
+        g.tcp_out_len = 0
+        return Ok(n)
+    <|
+<|
+
+func gw_on_rtu_response(ptr<Gateway> g, slice<u8> rtu) -> Result<i32, GwError> |>
+    unsafe |>
+        if !g.valid |> return Err(GwError.InvalidConfig) <|
+        if !g.busy |> return Err(GwError.NoTransaction) <|
+        let parsed: Result<ModbusRtu, ModbusError> = modbus_rtu_parse(rtu)
+        if !parsed.ok |> return Err(GwError.BadResponse) <|
+        let m: ModbusRtu = parsed.val
+        if m.address != g.rtu_address |> return Err(GwError.BadResponse) <|
+        let reqfn: i32 = g.function as i32
+        let respfn: i32 = m.function as i32
+        if respfn == (reqfn | 128) |>
+            if len(rtu) != 5 || len(m.data) != 1 |> return Err(GwError.BadResponse) <|
+        <| else |>
+            if respfn != reqfn |> return Err(GwError.BadResponse) <|
+            if reqfn == 3 || reqfn == 4 |>
+                if len(rtu) != g.expected_len |> return Err(GwError.BadResponse) <|
+                if len(m.data) != 1 + g.qty * 2 |> return Err(GwError.BadResponse) <|
+                if (m.data[0] as i32) != g.qty * 2 |> return Err(GwError.BadResponse) <|
+            <| else |>
+                if len(rtu) != 8 || len(m.data) != 4 |> return Err(GwError.BadResponse) <|
+                let i: i32 = 0
+                while i < 4 |>
+                    if m.data[i] != g.rtu_req[2 + i] |> return Err(GwError.BadResponse) <|
+                    i = i + 1
+                <|
+            <|
+        <|
+        let conv: Result<i32, ModbusError> = modbus_rtu_to_tcp(rtu, g.transaction, g.tcp_out[0..260])
+        if !conv.ok |> return Err(GwError.BadResponse) <|
+        g.tcp_out[6] = g.tcp_unit
+        g.tcp_out_len = conv.val
+        let reqlen: i32 = g.rtu_req_len - 2
+        gw_cache(g, g.transaction, g.tcp_unit, g.function, g.rtu_req[2..reqlen], g.tcp_out[0..conv.val])
+        g.busy = false
+        g.retries = 0
+        return Ok(1)
+    <|
+<|
+
+func gw_on_timeout(ptr<Gateway> g) -> Result<i32, GwError> |>
+    unsafe |>
+        if !g.valid |> return Err(GwError.InvalidConfig) <|
+        if !g.busy |> return Err(GwError.NoTransaction) <|
+        if g.retries < g.max_retries |>
+            g.retries = g.retries + 1
+            return Ok(1)
+        <|
+        gw_make_exception(g, g.transaction, g.tcp_unit, g.function, 11 as u8)
+        let reqlen: i32 = g.rtu_req_len - 2
+        gw_cache(g, g.transaction, g.tcp_unit, g.function, g.rtu_req[2..reqlen], g.tcp_out[0..9])
+        g.busy = false
+        g.retries = 0
+        return Ok(2)
+    <|
+<|

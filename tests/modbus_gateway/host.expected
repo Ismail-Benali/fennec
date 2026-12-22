@@ -1,0 +1,47 @@
+config ok=1 bad_ok=0
+read status=1 busy=1
+serial ok=1 len=8 bytes=0503006400028450
+busy_feed ok=0 err=1
+rtu_response status=1 busy=0
+pending_feed ok=0 err=7
+tcp_response ok=1 len=13 bytes=10010000000701030412345678
+tcp_empty ok=0 err=6
+duplicate_read status=2 busy=0
+duplicate_read_serial ok=0 err=2
+duplicate_read_tcp=10010000000701030412345678
+map_guard status=2 busy=0
+map_guard_tcp=100200000003018602
+unsupported status=2 busy=0
+unsupported_tcp=100300000003018101
+write_single status=1 busy=1
+write_single_serial=05060064ABCD7734
+write_single_echo status=1 busy=0
+write_single_tcp=10040000000601060064ABCD
+duplicate_write status=2 busy=0
+duplicate_write_serial ok=0 err=2
+duplicate_write_tcp=10040000000601060064ABCD
+cache_reset status=1 busy=1
+write_multi status=1 busy=1
+write_multi_serial=05100064000204111122222CC4
+write_multi_echo status=1 busy=0
+write_multi_tcp=200100000006011000640002
+timeout_start status=1 busy=1
+timeout1 status=1 retries=1
+timeout2 status=1 retries=2
+timeout3 status=2 busy=0
+timeout_tcp=30010000000301840B
+duplicate_timeout status=2 busy=0
+duplicate_timeout_serial ok=0 err=2
+duplicate_timeout_tcp=30010000000301840B
+noise_start status=1
+noise_rejected ok=0 err=5 busy=1
+noise_recovered ok=1 status=1 busy=0
+noise_tcp=400100000005010302AABB
+bad_header status=-1 err=4 busy=0
+wrong_unit status=2 busy=0
+wrong_unit_tcp=60010000000309830B
+partial_feed status=0 pending=8 busy=0
+partial_reset pending=0 busy=0
+reset_start status=1 busy=1
+reset_done busy=0 take_serial_ok=0 err=2
+reset_recovered status=1 serial_ok=1 len=8

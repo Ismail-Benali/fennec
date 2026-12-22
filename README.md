@@ -323,6 +323,64 @@ gcc -std=c11 -I build tests/industrial_bridge/host.c build/bridge.a -o build/bri
 `tests/industrial_bridge/host.c` is the simulated C gateway host, and
 `tests/run.ps1` builds and checks it as `industrial_bridge`.
 
+## Industrial case: RS-485 Modbus RTU <-> Modbus TCP gateway
+
+`examples/modbus_gateway/gateway.fncx` is a single-slave gateway state machine
+for an existing RS-485 device exposed to a Modbus TCP client. It is built with
+`--kernel`, keeps all state in fixed buffers and uses no allocation or libc:
+
+- configuration maps one TCP unit id to one RTU slave address and restricts
+  access to one register window (`base`, `max_registers`); invalid
+  configuration is rejected by `gw_config_ok` and every entry point;
+- supported requests are Read Holding Registers (03), Read Input Registers
+  (04), Write Single Register (06) and Write Multiple Registers (16); other
+  functions and out-of-window addresses receive synthesized Modbus exceptions
+  (01, 02, 03) instead of reaching the serial bus;
+- TCP bytes are reassembled with `modbus_stream`; malformed MBAP headers are
+  rejected and the stream resets, while one outstanding transaction is kept
+  from TCP request through RTU response;
+- the RTU response is validated for configured slave address, function code,
+  echo/byte-count/length consistency and CRC before being mapped back to the
+  original TCP transaction id and unit id;
+- corrupt or mismatched RTU frames return `BadResponse` but leave the pending
+  transaction intact so serial noise does not abort it;
+- `gw_on_timeout` retries the stored RTU request up to `max_retries` times,
+  then returns an exception 0x0B gateway target failure to the TCP client;
+- the last completed response is cached by TCP transaction id, unit, function
+  and request bytes; an immediate retransmission of the same request replays
+  the cached TCP response without touching the RTU bus, including write
+  requests, local exceptions and timeout exceptions; only the last completed
+  transaction is retained;
+- a ready TCP response must be taken before new input is accepted
+  (`ResponsePending`); input while a transaction is in flight returns `Busy`;
+- `gw_reset` clears the stream, transaction, retry count, pending response and
+  duplicate cache so the host can recover on client disconnect or transport
+  reset;
+- the C host owns RS-485 direction control and real timeouts; it must buffer
+  new TCP requests while `gw_busy` is true and enforce a deadline for partial
+  MBAP frames using `gw_stream_pending`, calling `gw_reset` on expiry.
+
+```bash
+fennec lib examples/modbus_gateway/gateway.fncx -o build/gateway.a --kernel
+gcc -std=c11 -I build tests/modbus_gateway/host.c build/gateway.a -o build/gateway
+./build/gateway
+gcc -std=c11 -O2 -Wall -Wextra -I build tests/modbus_gateway/fuzz.c build/gateway.a -o build/gateway_fuzz -lm
+./build/gateway_fuzz
+```
+
+`tests/modbus_gateway/host.c` exercises a fragmented TCP request, RTU address
+mapping, write single/multiple responses, register-window protection,
+unsupported-function exceptions, retries followed by timeout exception,
+bad-CRC noise recovery, malformed MBAP recovery, wrong-unit rejection,
+duplicate-request replay for reads, writes and timeout exceptions, cache
+invalidation, partial-frame reset and `gw_reset` recovery.
+`tests/modbus_gateway/fuzz.c` drives 100,000 randomized operations covering
+valid requests, local exceptions, timeout sequences, corrupted responses,
+random byte streams, partial frames, duplicate replay and invalid
+configurations. Both the gateway and the fuzz harness are built and checked as
+`modbus_gateway` and `modbus_gateway_fuzz` by `tests/run.ps1`; Linux CI also
+rebuilds the generated C and runs the fuzz harness under ASan/UBSan.
+
 Run both test suites with one command (Windows, PowerShell):
 
 ```bash
@@ -879,6 +937,7 @@ emits C from the already-checked AST.
 | `selfhost/lexer.fnc` | Fennec-written lexer (start of the self-hosted compiler) |
 | `lib/` | Fennec standard-library modules (`str.fnc`, `map.fnc`, `vec.fnc`, `string.fnc`, `path.fnc`, `io.fnc`, `ring.fnc`, `hex.fncx`, ...) and the reference `modbus.fncx` / `ota.fncx` / `framing.fncx` / `modbus_stream.fncx` components |
 | `examples/industrial_bridge/` | Kernel-profile SLIP/RTU <-> Modbus TCP gateway component |
+| `examples/modbus_gateway/` | Kernel-profile single-slave RS-485 Modbus RTU <-> Modbus TCP gateway state machine |
 | `test.fnc`, `examples/` | Sample programs |
 | `targets/` | Bare-metal startup, linker scripts and UART/exit support per target |
 | `tests/cases/` | Golden tests (compile + run + compare output) |
@@ -889,6 +948,7 @@ emits C from the already-checked AST.
 | `tests/framing/` | COBS/SLIP fuzz harness and C host |
 | `tests/modbus_stream/` | Modbus TCP stream reassembly fuzz harness and C host |
 | `tests/industrial_bridge/` | C host for the industrial bridge example |
+| `tests/modbus_gateway/` | C host simulation and deterministic fuzz harness for the RS-485 Modbus RTU/TCP gateway case |
 | `tests/targets/` | Bare-metal cross-compile + QEMU test program |
 | `tests/kernel/` | Kernel-profile library + C host tests (Modbus, OTA, atomics) |
 | `tests/kernel_negative/` | Features rejected by `fennec lib --kernel` |
@@ -957,6 +1017,9 @@ Fennec is an early but usable language. Implemented and tested:
   stream reassembler `lib/modbus_stream.fncx`, both allocation-free and fuzzed
 - industrial bridge example combining the components in a kernel-profile
   library called from a C host (`examples/industrial_bridge/`)
+- industrial RS-485 Modbus RTU/TCP gateway case (`examples/modbus_gateway/`)
+  with register-window protection, unit mapping, response validation, retries,
+  timeout exceptions and noise recovery
 - diagnostics include a source excerpt and caret in addition to
   `file:line:col: error: message`
 - a unified driver: `fennec run`, `fennec check`, `fennec test`, `fennec build`,
@@ -965,9 +1028,9 @@ Fennec is an early but usable language. Implemented and tested:
 Test suites: `tests/run.ps1` (golden outputs, the static-library link test,
 4 fuzz tests, bare-metal QEMU targets when the cross tools are installed,
 5 minimal freestanding library tests, 6 kernel-profile library tests and the
-industrial bridge example) and `tests/negative.ps1` (rejected programs,
+industrial bridge and Modbus gateway examples) and `tests/negative.ps1` (rejected programs,
 run-time checks, kernel-profile rejections and the diagnostic excerpt check),
-or `fennec test`. Current baseline: 68 positive checks and 82 negative checks
+or `fennec test`. Current baseline: 70 positive checks and 82 negative checks
 passing.
 
 Still planned:
