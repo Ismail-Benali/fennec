@@ -105,7 +105,7 @@ if ($LASTEXITCODE -ne 0) {
 }
 
 # Reference Modbus RTU/TCP component: C header + static library + fuzz harness.
-$mbdir = Join-Path $build "modbus"
+$mbdir = Join-Path $build "fuzz_modbus"
 New-Item -ItemType Directory -Path $mbdir -Force | Out-Null
 $mbsrc = Join-Path $proj "lib/modbus.fncx"
 $mbfuzz = Join-Path $root "modbus/fuzz.c"
@@ -140,7 +140,7 @@ if ($LASTEXITCODE -ne 0) {
 }
 
 # Reference OTA/config TLV component: C header + static library + fuzz harness.
-$otadir = Join-Path $build "ota"
+$otadir = Join-Path $build "fuzz_ota"
 New-Item -ItemType Directory -Path $otadir -Force | Out-Null
 $otasrc = Join-Path $proj "lib/ota.fncx"
 $otafuzz = Join-Path $root "ota/fuzz.c"
@@ -175,7 +175,7 @@ if ($LASTEXITCODE -ne 0) {
 }
 
 # Reference COBS/SLIP framing component: static library + deterministic fuzz.
-$frmdir = Join-Path $build "framing"
+$frmdir = Join-Path $build "fuzz_framing"
 New-Item -ItemType Directory -Path $frmdir -Force | Out-Null
 $frmsrc = Join-Path $proj "lib/framing.fncx"
 $frmfuzz = Join-Path $root "framing/fuzz.c"
@@ -210,7 +210,7 @@ if ($LASTEXITCODE -ne 0) {
 }
 
 # Modbus TCP byte-stream reassembler: static library + deterministic fuzz.
-$msdir = Join-Path $build "modbus_stream"
+$msdir = Join-Path $build "fuzz_modbus_stream"
 New-Item -ItemType Directory -Path $msdir -Force | Out-Null
 $mssrc = Join-Path $proj "lib/modbus_stream.fncx"
 $msfuzz = Join-Path $root "modbus_stream/fuzz.c"

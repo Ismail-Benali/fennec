@@ -28,6 +28,49 @@ static void emit_result_bind(CG *g, const char *indent, const char *acc,
     fprintf(g->out, "%s(void)%s;\n", indent, name);
 }
 
+static const char *print_arg_cast(const char *fmt, int target) {
+    if (!fmt) return NULL;
+    const char *p = fmt;
+    int argi = 1;
+    while (*p) {
+        if (*p++ != '%') continue;
+        if (*p == '%') { p++; continue; }
+        while (*p && strchr("-+ #0", *p)) p++;
+        while (*p >= '0' && *p <= '9') p++;
+        if (*p == '.') {
+            p++;
+            while (*p >= '0' && *p <= '9') p++;
+        }
+        int len = 0;
+        if (*p == 'l') {
+            p++;
+            if (*p == 'l') { len = 2; p++; }
+            else len = 1;
+        } else if (*p == 'h') {
+            p++;
+            if (*p == 'h') p++;
+            len = 3;
+        } else if (*p == 'z') {
+            len = 4;
+            p++;
+        }
+        if (!*p) break;
+        char conv = *p++;
+        const char *cast = NULL;
+        if (len == 2 && (conv == 'd' || conv == 'i'))
+            cast = "(long long)";
+        else if (len == 2 && (conv == 'u' || conv == 'x' || conv == 'X' || conv == 'o'))
+            cast = "(unsigned long long)";
+        else if (len == 4 && (conv == 'd' || conv == 'i'))
+            cast = "(ptrdiff_t)";
+        else if (len == 4 && (conv == 'u' || conv == 'x' || conv == 'X' || conv == 'o'))
+            cast = "(size_t)";
+        if (argi == target) return cast;
+        argi++;
+    }
+    return NULL;
+}
+
 static void gen_stmt(CG *g, Stmt *s) {
     line_directive(g, s->line);
 
@@ -61,11 +104,16 @@ static void gen_stmt(CG *g, Stmt *s) {
         }
         case ST_PRINT: {
             g->rt_printf = 1;
+            const char *fmt = s->u.print.args[0]->kind == EX_STRING
+                                  ? s->u.print.args[0]->u.sval
+                                  : NULL;
             char *first = gen_expr(g, s->u.print.args[0]);
             fprintf(g->out, "    printf(%s", first);
             for (int i = 1; i < s->u.print.n; i++) {
                 char *v = gen_expr(g, s->u.print.args[i]);
-                fprintf(g->out, ", %s", v);
+                const char *cast = print_arg_cast(fmt, i);
+                if (cast) fprintf(g->out, ", %s(%s)", cast, v);
+                else fprintf(g->out, ", %s", v);
             }
             fprintf(g->out, ");\n");
             break;
