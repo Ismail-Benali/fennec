@@ -10,6 +10,41 @@ enum OtaError |>
     NoSpace
 <|
 
+const OTA_TLV_HW_ID: u16 = 1
+const OTA_TLV_IMAGE_VERSION: u16 = 2
+const OTA_TLV_ROLLBACK_FLOOR: u16 = 3
+const OTA_TLV_FIRMWARE: u16 = 4
+
+enum OtaPolicyError |>
+    BadTlv
+    BadValue
+    DuplicateKind
+    MissingHwId
+    MissingVersion
+    MissingRollbackFloor
+    MissingFirmware
+    WrongHardware
+    FlagsRejected
+    VersionNotNewer
+    RollbackFloorTooLow
+    RollbackFloorAboveVersion
+<|
+
+struct OtaDevice |>
+    hw_id: u32
+    current_version: u32
+    rollback_floor: u32
+    required_flags: u16
+    forbidden_flags: u16
+<|
+
+struct OtaPolicyInfo |>
+    hw_id: u32
+    version: u32
+    rollback_floor: u32
+    firmware: slice<u8>
+<|
+
 struct OtaManifest |>
     version: u16
     flags: u16
@@ -34,21 +69,31 @@ func ota_u32le(slice<u8> b, i32 off) -> u32 |>
     return lo | (hi << 16)
 <|
 
-func ota_crc32(slice<u8> data) -> u32 |>
-    let crc: u32 = 4294967295 as u32
-    for x in data |>
-        crc = crc ^ (x as u32)
-        let bit: i32 = 0
-        while bit < 8 |>
-            if (crc & (1 as u32)) != (0 as u32) |>
-                crc = (crc >> 1) ^ (3988292384 as u32)
-            <| else |>
-                crc = crc >> 1
-            <|
-            bit = bit + 1
+func ota_crc32_byte(u32 crc, u8 b) -> u32 |>
+    let c: u32 = crc ^ (4294967295 as u32)
+    c = c ^ (b as u32)
+    let bit: i32 = 0
+    while bit < 8 |>
+        if (c & (1 as u32)) != (0 as u32) |>
+            c = (c >> 1) ^ (3988292384 as u32)
+        <| else |>
+            c = c >> 1
         <|
+        bit = bit + 1
     <|
-    return crc ^ (4294967295 as u32)
+    return c ^ (4294967295 as u32)
+<|
+
+func ota_crc32_update(u32 crc, slice<u8> data) -> u32 |>
+    let c: u32 = crc
+    for x in data |>
+        c = ota_crc32_byte(c, x)
+    <|
+    return c
+<|
+
+func ota_crc32(slice<u8> data) -> u32 |>
+    return ota_crc32_update(0 as u32, data)
 <|
 
 func ota_parse(slice<u8> frame) -> Result<OtaManifest, OtaError> |>
@@ -172,4 +217,68 @@ func ota_build(u16 version, u16 flags, slice<u8> payload, slice<u8> out) -> Resu
         i = i + 1
     <|
     return Ok(need)
+<|
+
+func ota_policy_check(slice<u8> payload, u16 header_flags, OtaDevice device) -> Result<OtaPolicyInfo, OtaPolicyError> |>
+    let n: i32 = len(payload)
+    let off: i32 = 0
+    let hw: u32 = 0 as u32
+    let ver: u32 = 0 as u32
+    let rfloor: u32 = 0 as u32
+    let fw: slice<u8> = payload
+    let seen_hw: i32 = 0
+    let seen_ver: i32 = 0
+    let seen_floor: i32 = 0
+    let seen_fw: i32 = 0
+    while off < n |>
+        match ota_entry_at(payload, off) |>
+            Ok(e) => |>
+                if e.kind == OTA_TLV_HW_ID |>
+                    if seen_hw != 0 |> return Err(OtaPolicyError.DuplicateKind) <|
+                    seen_hw = 1
+                    match ota_value_u32(e.value) |>
+                        Ok(v) => |> hw = v <|
+                        Err(_) => |> return Err(OtaPolicyError.BadValue) <|
+                    <|
+                <|
+                if e.kind == OTA_TLV_IMAGE_VERSION |>
+                    if seen_ver != 0 |> return Err(OtaPolicyError.DuplicateKind) <|
+                    seen_ver = 1
+                    match ota_value_u32(e.value) |>
+                        Ok(v) => |> ver = v <|
+                        Err(_) => |> return Err(OtaPolicyError.BadValue) <|
+                    <|
+                <|
+                if e.kind == OTA_TLV_ROLLBACK_FLOOR |>
+                    if seen_floor != 0 |> return Err(OtaPolicyError.DuplicateKind) <|
+                    seen_floor = 1
+                    match ota_value_u32(e.value) |>
+                        Ok(v) => |> rfloor = v <|
+                        Err(_) => |> return Err(OtaPolicyError.BadValue) <|
+                    <|
+                <|
+                if e.kind == OTA_TLV_FIRMWARE |>
+                    if seen_fw != 0 |> return Err(OtaPolicyError.DuplicateKind) <|
+                    seen_fw = 1
+                    fw = e.value
+                <|
+                off = e.next
+            <|
+            Err(_) => |> return Err(OtaPolicyError.BadTlv) <|
+        <|
+    <|
+    if seen_hw == 0 |> return Err(OtaPolicyError.MissingHwId) <|
+    if seen_ver == 0 |> return Err(OtaPolicyError.MissingVersion) <|
+    if seen_floor == 0 |> return Err(OtaPolicyError.MissingRollbackFloor) <|
+    if seen_fw == 0 || len(fw) == 0 |> return Err(OtaPolicyError.MissingFirmware) <|
+    let fl: u32 = header_flags as u32
+    let req: u32 = device.required_flags as u32
+    let forb: u32 = device.forbidden_flags as u32
+    if (fl & req) != req |> return Err(OtaPolicyError.FlagsRejected) <|
+    if (fl & forb) != (0 as u32) |> return Err(OtaPolicyError.FlagsRejected) <|
+    if hw != device.hw_id |> return Err(OtaPolicyError.WrongHardware) <|
+    if ver <= device.current_version |> return Err(OtaPolicyError.VersionNotNewer) <|
+    if rfloor < device.rollback_floor |> return Err(OtaPolicyError.RollbackFloorTooLow) <|
+    if rfloor > ver |> return Err(OtaPolicyError.RollbackFloorAboveVersion) <|
+    return Ok(OtaPolicyInfo{ hw_id: hw, version: ver, rollback_floor: rfloor, firmware: fw })
 <|

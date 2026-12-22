@@ -1,0 +1,4 @@
+framing fuzz ok iterations=100000 frames=124211 bytes=1585523 errors=80934 bad=21398 too_large=59536 recoveries=100000
+policy fuzz ok iterations=100000 ok=542 bad_tlv=6216 bad_value=8865 dup=17822 missing=28713 flags=18973 hw=1275 ver=17328 floor_low=4 floor_high=262
+ab fuzz ok iterations=20000 init_ok=5342 init_err=14658 ops=53420 errors=38297 begin=6288 stage=2486 commit=1149 confirm=199 abort=1569 trial_rb=233 idle_rb=593 rollback_err=4561 export=2606 import_ok=2606 import_err=0 corrupt=2606
+ota_updater fuzz ok iterations=100000 valid=53868 empty=465 bad_magic=10082 bad_version=9937 too_large=7666 bad_crc=9096 partial=9351 bad_state=90649 stored_bytes=4246971 resets=100000

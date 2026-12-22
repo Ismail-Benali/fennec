@@ -157,3 +157,230 @@ func framing_slip_decode(slice<u8> input, slice<u8> out) -> Result<i32, FramingE
     <|
     return Ok(w)
 <|
+
+enum FramingStreamError |>
+    BadMode
+    BadLimit
+    BadFraming
+    TooLarge
+<|
+
+struct FramingStream |>
+    mode: i32
+    max_frame: i32
+    started: i32
+    remaining: i32
+    after_group: i32
+    escaped: i32
+    discarding: i32
+    out_len: i32
+<|
+
+func framing_stream_new(i32 mode, i32 max_frame) -> Result<FramingStream, FramingStreamError> |>
+    if mode != 0 && mode != 1 |> return Err(FramingStreamError.BadMode) <|
+    if max_frame < 1 |> return Err(FramingStreamError.BadLimit) <|
+    return Ok(FramingStream{
+        mode: mode,
+        max_frame: max_frame,
+        started: 0,
+        remaining: 0,
+        after_group: 0,
+        escaped: 0,
+        discarding: 0,
+        out_len: 0
+    })
+<|
+
+func framing_stream_reset(ptr<FramingStream> s) -> void |>
+    unsafe |>
+        s.started = 0
+        s.remaining = 0
+        s.after_group = 0
+        s.escaped = 0
+        s.discarding = 0
+        s.out_len = 0
+    <|
+<|
+
+func framing_stream_bytes(ptr<FramingStream> s) -> i32 |>
+    unsafe |> return s.out_len <|
+<|
+
+func framing_stream_feed(ptr<FramingStream> s, u8 b, ptr<u8> out) -> Result<i32, FramingStreamError> |>
+    unsafe |>
+        let end: u8 = 192 as u8
+        let esc: u8 = 219 as u8
+        let esc_end: u8 = 220 as u8
+        let esc_esc: u8 = 221 as u8
+        if s.discarding != 0 |>
+            if s.mode == 0 |>
+                if b == (0 as u8) |>
+                    s.discarding = 0
+                    s.started = 0
+                    s.remaining = 0
+                    s.after_group = 0
+                    s.escaped = 0
+                    s.out_len = 0
+                <|
+            <| else |>
+                if b == end |>
+                    s.discarding = 0
+                    s.started = 0
+                    s.remaining = 0
+                    s.after_group = 0
+                    s.escaped = 0
+                    s.out_len = 0
+                <|
+            <|
+            return Ok(0)
+        <|
+        if s.mode == 0 |>
+            if b == (0 as u8) |>
+                if s.started == 0 |>
+                    s.remaining = 0
+                    s.after_group = 0
+                    s.out_len = 0
+                    return Ok(0)
+                <|
+                if s.remaining != 0 || s.after_group == 0 |>
+                    s.discarding = 0
+                    s.started = 0
+                    s.remaining = 0
+                    s.after_group = 0
+                    s.escaped = 0
+                    s.out_len = 0
+                    return Err(FramingStreamError.BadFraming)
+                <|
+                s.started = 0
+                s.remaining = 0
+                s.after_group = 0
+                s.out_len = 0
+                return Ok(2)
+            <|
+            if s.started == 0 |>
+                s.started = 1
+                s.remaining = (b as i32) - 1
+                if s.remaining == 0 |>
+                    s.after_group = 1
+                <| else |>
+                    s.after_group = 0
+                <|
+                return Ok(0)
+            <|
+            if s.after_group != 0 |>
+                if s.out_len >= s.max_frame |>
+                    s.discarding = 1
+                    s.started = 0
+                    s.remaining = 0
+                    s.after_group = 0
+                    s.out_len = 0
+                    return Err(FramingStreamError.TooLarge)
+                <|
+                *out = 0 as u8
+                s.out_len = s.out_len + 1
+                s.remaining = (b as i32) - 1
+                if s.remaining == 0 |>
+                    s.after_group = 1
+                <| else |>
+                    s.after_group = 0
+                <|
+                return Ok(1)
+            <|
+            if s.out_len >= s.max_frame |>
+                s.discarding = 1
+                s.started = 0
+                s.remaining = 0
+                s.after_group = 0
+                s.out_len = 0
+                return Err(FramingStreamError.TooLarge)
+            <|
+            *out = b
+            s.out_len = s.out_len + 1
+            s.remaining = s.remaining - 1
+            if s.remaining == 0 |>
+                s.after_group = 1
+            <|
+            return Ok(1)
+        <|
+        if s.mode == 1 |>
+            if b == end |>
+                if s.escaped != 0 |>
+                    s.discarding = 0
+                    s.started = 0
+                    s.remaining = 0
+                    s.after_group = 0
+                    s.escaped = 0
+                    s.out_len = 0
+                    return Err(FramingStreamError.BadFraming)
+                <|
+                if s.started == 0 |>
+                    s.out_len = 0
+                    return Ok(0)
+                <|
+                s.started = 0
+                s.remaining = 0
+                s.after_group = 0
+                s.escaped = 0
+                s.out_len = 0
+                return Ok(2)
+            <|
+            if b == esc |>
+                if s.escaped != 0 |>
+                    s.discarding = 1
+                    s.started = 0
+                    s.remaining = 0
+                    s.after_group = 0
+                    s.escaped = 0
+                    s.out_len = 0
+                    return Err(FramingStreamError.BadFraming)
+                <|
+                s.started = 1
+                s.escaped = 1
+                return Ok(0)
+            <|
+            if s.escaped != 0 |>
+                s.escaped = 0
+                let v: u8 = 0 as u8
+                if b == esc_end |>
+                    v = end
+                <| else |>
+                    if b == esc_esc |>
+                        v = esc
+                    <| else |>
+                        s.discarding = 1
+                        s.started = 0
+                        s.remaining = 0
+                        s.after_group = 0
+                        s.out_len = 0
+                        return Err(FramingStreamError.BadFraming)
+                    <|
+                <|
+                if s.out_len >= s.max_frame |>
+                    s.discarding = 1
+                    s.started = 0
+                    s.remaining = 0
+                    s.after_group = 0
+                    s.out_len = 0
+                    return Err(FramingStreamError.TooLarge)
+                <|
+                *out = v
+                s.out_len = s.out_len + 1
+                return Ok(1)
+            <|
+            if s.out_len >= s.max_frame |>
+                s.discarding = 1
+                s.started = 0
+                s.remaining = 0
+                s.after_group = 0
+                s.escaped = 0
+                s.out_len = 0
+                return Err(FramingStreamError.TooLarge)
+            <|
+            s.started = 1
+            *out = b
+            s.out_len = s.out_len + 1
+            return Ok(1)
+        <|
+        return Err(FramingStreamError.BadMode)
+    <|
+<|

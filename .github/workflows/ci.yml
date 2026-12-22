@@ -67,3 +67,17 @@ jobs:
           tr -d '\r' < tests/modbus_gateway/fuzz.expected > tests/build/sanitize_gateway/expected.txt
           tr -d '\r' < tests/build/sanitize_gateway/actual.raw > tests/build/sanitize_gateway/actual.txt
           diff -u tests/build/sanitize_gateway/expected.txt tests/build/sanitize_gateway/actual.txt
+      - name: OTA updater fuzz with ASan and UBSan
+        run: |
+          set -e
+          mkdir -p tests/build/sanitize_ota_updater
+          ./fennec lib examples/ota_updater/updater.fncx -o tests/build/sanitize_ota_updater/updater.a --kernel
+          gcc -std=c11 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer \
+            -I tests/build/sanitize_ota_updater \
+            tests/build/sanitize_ota_updater/updater.c tests/ota_updater/fuzz.c \
+            -o tests/build/sanitize_ota_updater/fuzz -lm
+          ASAN_OPTIONS=detect_leaks=0 UBSAN_OPTIONS=halt_on_error=1 \
+            tests/build/sanitize_ota_updater/fuzz > tests/build/sanitize_ota_updater/actual.raw
+          tr -d '\r' < tests/ota_updater/fuzz.expected > tests/build/sanitize_ota_updater/expected.txt
+          tr -d '\r' < tests/build/sanitize_ota_updater/actual.raw > tests/build/sanitize_ota_updater/actual.txt
+          diff -u tests/build/sanitize_ota_updater/expected.txt tests/build/sanitize_ota_updater/actual.txt

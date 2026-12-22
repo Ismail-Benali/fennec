@@ -548,6 +548,78 @@ if ($LASTEXITCODE -ne 0) {
     }
 }
 
+# Streaming OTA/FOTA updater: header/payload state machine with incremental
+# CRC-32, strict length limits and a C host owning payload storage.
+$oudir = Join-Path $build "ota_updater"
+New-Item -ItemType Directory -Path $oudir -Force | Out-Null
+$ousrc = Join-Path $proj "examples/ota_updater/updater.fncx"
+$ouhost = Join-Path $root "ota_updater/host.c"
+$ouexp = Join-Path $root "ota_updater/host.expected"
+$oulib = Join-Path $oudir "updater.a"
+$out = & $fennec lib $ousrc -o $oulib --kernel 2>&1
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "FAIL ota_updater (fennec lib): $out"
+    $fail++
+} else {
+    $ouc = Join-Path $oudir "updater.c"
+    $ouobj = Join-Path $oudir "updater.o"
+    $cc = gcc -std=c11 -O2 -Wall -Wextra -ffreestanding -c $ouc -o $ouobj 2>&1
+    if ($LASTEXITCODE -ne 0 -or $cc) {
+        Write-Host "FAIL ota_updater (generated C): $cc"
+        $fail++
+    } else {
+        $ouexe = Join-Path $oudir "host$exeExt"
+        $cc = gcc -std=c11 -O2 -Wall -Wextra -I $oudir $ouhost $oulib -o $ouexe -lm 2>&1
+        if ($LASTEXITCODE -ne 0 -or $cc) {
+            Write-Host "FAIL ota_updater (host): $cc"
+            $fail++
+        } else {
+            $actual = Normalize (& $ouexe 2>&1 | Out-String)
+            $expected = Normalize (Get-Content -LiteralPath $ouexp -Raw)
+            if ($actual -ne $expected) {
+                Write-Host "FAIL ota_updater (output mismatch)"
+                Write-Host "  expected: '$expected'"
+                Write-Host "  actual:   '$actual'"
+                $fail++
+            } else {
+                Write-Host "ok   ota_updater"
+                $pass++
+            }
+        }
+    }
+}
+
+# Deterministic fuzz harness for the streaming OTA updater state machine.
+$oufdir = Join-Path $build "fuzz_ota_updater"
+New-Item -ItemType Directory -Path $oufdir -Force | Out-Null
+$ouflib = Join-Path $oufdir "updater.a"
+$out = & $fennec lib $ousrc -o $ouflib --kernel 2>&1
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "FAIL ota_updater_fuzz (fennec lib): $out"
+    $fail++
+} else {
+    $ouffuzz = Join-Path $root "ota_updater/fuzz.c"
+    $oufexp = Join-Path $root "ota_updater/fuzz.expected"
+    $oufexe = Join-Path $oufdir "fuzz$exeExt"
+    $cc = gcc -std=c11 -O2 -Wall -Wextra -I $oufdir $ouffuzz $ouflib -o $oufexe -lm 2>&1
+    if ($LASTEXITCODE -ne 0 -or $cc) {
+        Write-Host "FAIL ota_updater_fuzz (gcc): $cc"
+        $fail++
+    } else {
+        $actual = Normalize (& $oufexe 2>&1 | Out-String)
+        $expected = Normalize (Get-Content -LiteralPath $oufexp -Raw)
+        if ($actual -ne $expected) {
+            Write-Host "FAIL ota_updater_fuzz (output mismatch)"
+            Write-Host "  expected: '$expected'"
+            Write-Host "  actual:   '$actual'"
+            $fail++
+        } else {
+            Write-Host "ok   ota_updater_fuzz"
+            $pass++
+        }
+    }
+}
+
 Write-Host ""
 Write-Host "$pass passed, $fail failed"
 if ($fail -ne 0) { exit 1 }

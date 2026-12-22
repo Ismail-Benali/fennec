@@ -255,7 +255,9 @@ allocated.
 API (exported as `fn_ota_*` in C):
 
 - `ota_u16le` / `ota_u32le`: little-endian readers
-- `ota_crc32`: CRC-32/ISO-HDLC (poly 0xEDB88320, init/final xor 0xFFFFFFFF)
+- `ota_crc32_byte(crc, byte)` / `ota_crc32_update(crc, data)`: incremental
+  CRC-32/ISO-HDLC (poly 0xEDB88320, init/final xor 0xFFFFFFFF)
+- `ota_crc32(data)`: CRC-32/ISO-HDLC convenience wrapper over the full slice
 - `ota_parse(frame) -> Result<OtaManifest, OtaError>`: validates magic,
   version 1, exact payload length and CRC
 - `ota_entry_at(payload, offset) -> Result<OtaEntry, OtaError>`: reads one
@@ -282,8 +284,24 @@ TLV payloads. `tests/run.ps1` runs 200,000 iterations as `ota_fuzz`, and
 - `framing_slip_encode/decode(input, out) -> Result<i32, FramingError>`
 
 Decoding validates truncated runs, zero COBS code bytes and unknown SLIP
-escapes. Too-small output buffers return `FramingError.NoSpace`. The component
-is used by the kernel, minimal-library and industrial bridge tests.
+escapes. Too-small output buffers return `FramingError.NoSpace`.
+
+For byte-stream transports, `FramingStream` decodes COBS (`mode = 0`) or SLIP
+(`mode = 1`) one byte at a time:
+
+- `framing_stream_new(mode, max_frame) -> Result<FramingStream, FramingStreamError>`
+  creates state; invalid modes or limits below 1 return `BadMode`/`BadLimit`;
+- `framing_stream_feed(state, byte, out) -> Result<i32, FramingStreamError>`
+  returns `Ok(0)` for no output, `Ok(1)` when `*out` holds one decoded byte, and
+  `Ok(2)` at a complete frame boundary;
+- `framing_stream_bytes(state)` reports the decoded length of the current
+  frame, and `framing_stream_reset(state)` clears partial state;
+- oversized frames return `TooLarge` and are discarded until the next frame
+  delimiter; malformed COBS or SLIP input returns `BadFraming` and resynchronizes
+  at a delimiter.
+
+The component is used by the kernel, minimal-library and industrial bridge
+tests.
 
 `tests/framing/fuzz.c` checks 200,000 deterministic random COBS and SLIP
 round-trips against independent C encoders; `tests/run.ps1` runs it as
@@ -380,6 +398,74 @@ random byte streams, partial frames, duplicate replay and invalid
 configurations. Both the gateway and the fuzz harness are built and checked as
 `modbus_gateway` and `modbus_gateway_fuzz` by `tests/run.ps1`; Linux CI also
 rebuilds the generated C and runs the fuzz harness under ASan/UBSan.
+
+## Industrial case: streaming OTA/FOTA upload
+
+`examples/ota_updater/updater.fncx` is a kernel-profile byte-stream state
+machine for accepting a FOTA-framed package over an arbitrary serial or network
+transport without storing the whole payload in component memory:
+
+- `upd_new(max_payload)` creates state; `upd_reset(state)` clears the partial
+  header, payload progress and error state while keeping `max_payload`;
+- `upd_feed(state, byte) -> Result<i32, UpdError>` accepts one byte at a time:
+  `Ok(0)` consumes a header byte (or finishes an empty payload), `Ok(1)` means
+  the host must append this payload byte to its own buffer, and `Err` reports
+  `BadMagic`, `BadVersion`, `TooLarge` or `BadCrc`;
+- the 16-byte header is validated before payload acceptance, CRC-32 is updated
+  incrementally with `ota_crc32_byte`, and `phase` is `0` header, `1` payload,
+  `2` ready or `3` failed; `Ready`/`Failed` reject further feeds with
+  `BadState` until `upd_reset`;
+- getters expose `phase`, `flags`, `total_len`, `received`, `expected_crc` and
+  `crc`;
+- `ota_policy_check(payload, header_flags, device) -> Result<OtaPolicyInfo, OtaPolicyError>`
+  validates policy TLVs: `1` hardware id (u32), `2` image version (u32), `3`
+  rollback floor (u32) and `4` non-empty firmware bytes. It rejects malformed
+  or duplicate TLVs, missing fields, wrong hardware, required/forbidden flag
+  violations, versions not newer than `device.current_version`, rollback
+  floors below `device.rollback_floor`, and floors above the image version;
+- `OtaAB` is a two-slot staging/commit state machine:
+  `ota_ab_new(active_slot, ver_a, ver_b, valid_mask, rollback_floor)`,
+  `ota_ab_begin`, `ota_ab_stage_ready`, `ota_ab_abort`, `ota_ab_commit`,
+  `ota_ab_confirm`, `ota_ab_rollback`, `ota_ab_export` and `ota_ab_import`.
+  `begin` invalidates the target slot before the host overwrites it and exposes
+  a persistable safe state in exported metadata; `stage_ready` accepts only a
+  newer policy-approved version with a floor at least the current floor;
+  `commit` switches the active slot and enters a trial state without moving the
+  rollback floor; `confirm` applies the staged floor; trial rollback
+  invalidates the rejected image and returns to the previous slot; idle
+  rollback requires a valid target whose version is at least the rollback
+  floor. Exported records are 52 bytes (`OAB1` magic plus CRC-32); import
+  accepts stable or trial records only.
+
+The host wires `lib/framing.FramingStream` decoded bytes into `OtaUpdate`,
+validates a `Ready` payload with `ota_policy_check`, writes the inactive slot,
+and moves `OtaAB` through staging, trial and confirmation. The host owns flash
+and boot selection, must persist the post-`begin` safe metadata before erasing
+the inactive slot and the trial record before switching boot slots, and must
+still verify a cryptographic signature and secure-boot/anti-rollback policy.
+CRC-32 provides integrity only.
+
+```bash
+fennec lib examples/ota_updater/updater.fncx -o build/updater.a --kernel
+gcc -std=c11 -I build tests/ota_updater/host.c build/updater.a -o build/updater
+./build/updater
+gcc -std=c11 -O2 -Wall -Wextra -I build tests/ota_updater/fuzz.c build/updater.a -o build/updater_fuzz -lm
+./build/updater_fuzz
+```
+
+`tests/ota_updater/host.c` checks split delivery, incremental CRC, host-side
+payload storage, `lib/ota` manifest parsing, empty payloads, partial headers,
+`TooLarge`, bad magic/version/CRC and reset behavior, plus policy rejection
+cases, COBS/SLIP streaming integration, A/B staging/commit/confirm/rollback
+and record corruption. `tests/ota_updater/fuzz.c` drives 100,000 randomized
+OTA frames against an independent C reference state machine and CRC
+implementation, then 100,000 streaming framing cases, 100,000 policy cases and
+20,000 A/B state-machine runs (10 operations each, with export/import and
+corruption checks) against independent C references. The runner cases are
+`ota_updater` and `ota_updater_fuzz`; Linux CI also runs the fuzz harness under
+ASan/UBSan. CRC-32 is integrity only: the host must still verify a cryptographic
+signature and commit to flash atomically only after `Ready`, policy validation
+and the A/B state machine approve the image.
 
 Run both test suites with one command (Windows, PowerShell):
 
@@ -938,6 +1024,7 @@ emits C from the already-checked AST.
 | `lib/` | Fennec standard-library modules (`str.fnc`, `map.fnc`, `vec.fnc`, `string.fnc`, `path.fnc`, `io.fnc`, `ring.fnc`, `hex.fncx`, ...) and the reference `modbus.fncx` / `ota.fncx` / `framing.fncx` / `modbus_stream.fncx` components |
 | `examples/industrial_bridge/` | Kernel-profile SLIP/RTU <-> Modbus TCP gateway component |
 | `examples/modbus_gateway/` | Kernel-profile single-slave RS-485 Modbus RTU <-> Modbus TCP gateway state machine |
+| `examples/ota_updater/` | Kernel-profile streaming FOTA upload with incremental CRC-32, framing integration, policy checks and A/B staging state machine |
 | `test.fnc`, `examples/` | Sample programs |
 | `targets/` | Bare-metal startup, linker scripts and UART/exit support per target |
 | `tests/cases/` | Golden tests (compile + run + compare output) |
@@ -949,6 +1036,7 @@ emits C from the already-checked AST.
 | `tests/modbus_stream/` | Modbus TCP stream reassembly fuzz harness and C host |
 | `tests/industrial_bridge/` | C host for the industrial bridge example |
 | `tests/modbus_gateway/` | C host simulation and deterministic fuzz harness for the RS-485 Modbus RTU/TCP gateway case |
+| `tests/ota_updater/` | C host and deterministic fuzz harness for the streaming OTA updater |
 | `tests/targets/` | Bare-metal cross-compile + QEMU test program |
 | `tests/kernel/` | Kernel-profile library + C host tests (Modbus, OTA, atomics) |
 | `tests/kernel_negative/` | Features rejected by `fennec lib --kernel` |
@@ -1020,18 +1108,22 @@ Fennec is an early but usable language. Implemented and tested:
 - industrial RS-485 Modbus RTU/TCP gateway case (`examples/modbus_gateway/`)
   with register-window protection, unit mapping, response validation, retries,
   timeout exceptions and noise recovery
+- streaming OTA/FOTA upload state machine (`examples/ota_updater/`) with
+  incremental CRC-32, strict header payload limits, COBS/SLIP streaming
+  integration, TLV policy/anti-rollback checks and an A/B trial/confirm
+  state machine with persistent metadata records
 - diagnostics include a source excerpt and caret in addition to
   `file:line:col: error: message`
 - a unified driver: `fennec run`, `fennec check`, `fennec test`, `fennec build`,
   `fennec lib`, `fennec cross`
 
 Test suites: `tests/run.ps1` (golden outputs, the static-library link test,
-4 fuzz tests, bare-metal QEMU targets when the cross tools are installed,
-5 minimal freestanding library tests, 6 kernel-profile library tests and the
-industrial bridge and Modbus gateway examples) and `tests/negative.ps1` (rejected programs,
-run-time checks, kernel-profile rejections and the diagnostic excerpt check),
-or `fennec test`. Current baseline: 70 positive checks and 82 negative checks
-passing.
+deterministic fuzz tests, bare-metal QEMU targets when the cross tools are
+installed, 5 minimal freestanding library tests, 6 kernel-profile library tests
+and the industrial bridge, Modbus gateway and OTA updater examples) and
+`tests/negative.ps1` (rejected programs, run-time checks, kernel-profile
+rejections and the diagnostic excerpt check), or `fennec test`. Current
+baseline: 72 positive checks and 82 negative checks passing.
 
 Still planned:
 

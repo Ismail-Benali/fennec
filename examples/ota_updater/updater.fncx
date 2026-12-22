@@ -1,0 +1,503 @@
+import lib.ota
+import lib.framing
+
+enum UpdError |>
+    BadState
+    BadMagic
+    BadVersion
+    TooLarge
+    BadCrc
+<|
+
+struct OtaUpdate |>
+    max_payload: u32
+    header: array<u8, 16>
+    header_pos: i32
+    phase: i32
+    flags: u16
+    total_len: u32
+    expected_crc: u32
+    received: u32
+    crc: u32
+<|
+
+func upd_new(u32 max_payload) -> OtaUpdate |>
+    return OtaUpdate{
+        max_payload: max_payload,
+        header: [0 as u8; 16],
+        header_pos: 0,
+        phase: 0,
+        flags: 0 as u16,
+        total_len: 0 as u32,
+        expected_crc: 0 as u32,
+        received: 0 as u32,
+        crc: 0 as u32
+    }
+<|
+
+func upd_reset(ptr<OtaUpdate> u) -> void |>
+    unsafe |>
+        u.header_pos = 0
+        u.phase = 0
+        u.flags = 0 as u16
+        u.total_len = 0 as u32
+        u.expected_crc = 0 as u32
+        u.received = 0 as u32
+        u.crc = 0 as u32
+    <|
+<|
+
+func upd_phase(ptr<OtaUpdate> u) -> i32 |>
+    unsafe |> return u.phase <|
+<|
+
+func upd_flags(ptr<OtaUpdate> u) -> u16 |>
+    unsafe |> return u.flags <|
+<|
+
+func upd_total_len(ptr<OtaUpdate> u) -> u32 |>
+    unsafe |> return u.total_len <|
+<|
+
+func upd_received(ptr<OtaUpdate> u) -> u32 |>
+    unsafe |> return u.received <|
+<|
+
+func upd_expected_crc(ptr<OtaUpdate> u) -> u32 |>
+    unsafe |> return u.expected_crc <|
+<|
+
+func upd_crc(ptr<OtaUpdate> u) -> u32 |>
+    unsafe |> return u.crc <|
+<|
+
+func upd_feed(ptr<OtaUpdate> u, u8 b) -> Result<i32, UpdError> |>
+    unsafe |>
+        let p: i32 = u.phase
+        if p != 0 && p != 1 |> return Err(UpdError.BadState) <|
+        if p == 0 |>
+            let pos: i32 = u.header_pos
+            u.header[pos] = b
+            u.header_pos = pos + 1
+            if u.header_pos < 16 |> return Ok(0) <|
+            let hdr: slice<u8> = u.header[0..16]
+            if hdr[0] != 70 || hdr[1] != 79 || hdr[2] != 84 || hdr[3] != 65 |>
+                u.phase = 3
+                return Err(UpdError.BadMagic)
+            <|
+            if ota_u16le(hdr, 4) != (1 as u16) |>
+                u.phase = 3
+                return Err(UpdError.BadVersion)
+            <|
+            let plen: u32 = ota_u32le(hdr, 8)
+            if plen > u.max_payload |>
+                u.phase = 3
+                return Err(UpdError.TooLarge)
+            <|
+            u.flags = ota_u16le(hdr, 6)
+            u.total_len = plen
+            u.expected_crc = ota_u32le(hdr, 12)
+            u.received = 0 as u32
+            u.crc = 0 as u32
+            if plen == (0 as u32) |>
+                if u.expected_crc != (0 as u32) |>
+                    u.phase = 3
+                    return Err(UpdError.BadCrc)
+                <|
+                u.phase = 2
+                return Ok(0)
+            <|
+            u.phase = 1
+            return Ok(0)
+        <|
+        let r: u32 = u.received + (1 as u32)
+        u.received = r
+        u.crc = ota_crc32_byte(u.crc, b)
+        if r == u.total_len |>
+            if u.crc != u.expected_crc |>
+                u.phase = 3
+                return Err(UpdError.BadCrc)
+            <|
+            u.phase = 2
+        <|
+        return Ok(1)
+    <|
+<|
+
+enum OtaAbError |>
+    BadSlot
+    InvalidState
+    BadRecord
+    BadCrc
+    NoSpace
+    VersionNotNewer
+    RollbackBlocked
+    RollbackFloorTooLow
+    RollbackFloorAboveVersion
+    SlotInvalid
+<|
+
+struct OtaAB |>
+    active: i32
+    valid_mask: i32
+    ver_a: u32
+    ver_b: u32
+    rollback_floor: u32
+    state: i32
+    stage_slot: i32
+    stage_version: u32
+    stage_rollback_floor: u32
+    stage_flags: u16
+    stage_size: u32
+    stage_crc: u32
+    stage_hw: u32
+<|
+
+func ota_ab_put16(slice<u8> b, i32 off, u16 v) -> void |>
+    let x: i32 = v as i32
+    b[off] = (x & 255) as u8
+    b[off + 1] = ((x >> 8) & 255) as u8
+<|
+
+func ota_ab_put32(slice<u8> b, i32 off, u32 v) -> void |>
+    b[off] = ((v >> 0) & (255 as u32)) as u8
+    b[off + 1] = ((v >> 8) & (255 as u32)) as u8
+    b[off + 2] = ((v >> 16) & (255 as u32)) as u8
+    b[off + 3] = ((v >> 24) & (255 as u32)) as u8
+<|
+
+func ota_ab_clear_stage(ptr<OtaAB> ab) -> void |>
+    unsafe |>
+        ab.stage_slot = 0
+        ab.stage_version = 0 as u32
+        ab.stage_rollback_floor = 0 as u32
+        ab.stage_flags = 0 as u16
+        ab.stage_size = 0 as u32
+        ab.stage_crc = 0 as u32
+        ab.stage_hw = 0 as u32
+    <|
+<|
+
+func ota_ab_new(i32 active_slot, u32 ver_a, u32 ver_b, i32 valid_mask, u32 rollback_floor) -> Result<OtaAB, OtaAbError> |>
+    if active_slot != 0 && active_slot != 1 |> return Err(OtaAbError.BadSlot) <|
+    if valid_mask < 1 || valid_mask > 3 |> return Err(OtaAbError.BadSlot) <|
+    let bit: i32 = 1 << active_slot
+    if (valid_mask & bit) == 0 |> return Err(OtaAbError.BadSlot) <|
+    let active_ver: u32 = ver_a
+    if active_slot == 1 |> active_ver = ver_b <|
+    if active_ver < rollback_floor |> return Err(OtaAbError.RollbackFloorAboveVersion) <|
+    return Ok(OtaAB{
+        active: active_slot,
+        valid_mask: valid_mask,
+        ver_a: ver_a,
+        ver_b: ver_b,
+        rollback_floor: rollback_floor,
+        state: 0,
+        stage_slot: 0,
+        stage_version: 0 as u32,
+        stage_rollback_floor: 0 as u32,
+        stage_flags: 0 as u16,
+        stage_size: 0 as u32,
+        stage_crc: 0 as u32,
+        stage_hw: 0 as u32
+    })
+<|
+
+func ota_ab_active(ptr<OtaAB> ab) -> i32 |>
+    unsafe |> return ab.active <|
+<|
+
+func ota_ab_state(ptr<OtaAB> ab) -> i32 |>
+    unsafe |> return ab.state <|
+<|
+
+func ota_ab_valid_mask(ptr<OtaAB> ab) -> i32 |>
+    unsafe |> return ab.valid_mask <|
+<|
+
+func ota_ab_valid(ptr<OtaAB> ab, i32 slot) -> i32 |>
+    unsafe |>
+        if slot != 0 && slot != 1 |> return 0 <|
+        let bit: i32 = 1 << slot
+        if (ab.valid_mask & bit) != 0 |> return 1 <|
+        return 0
+    <|
+<|
+
+func ota_ab_version(ptr<OtaAB> ab, i32 slot) -> u32 |>
+    unsafe |>
+        if slot == 0 |> return ab.ver_a <|
+        if slot == 1 |> return ab.ver_b <|
+        return 0 as u32
+    <|
+<|
+
+func ota_ab_active_version(ptr<OtaAB> ab) -> u32 |>
+    unsafe |>
+        if ab.active == 0 |> return ab.ver_a <|
+        return ab.ver_b
+    <|
+<|
+
+func ota_ab_rollback_floor(ptr<OtaAB> ab) -> u32 |>
+    unsafe |> return ab.rollback_floor <|
+<|
+
+func ota_ab_stage_slot(ptr<OtaAB> ab) -> i32 |>
+    unsafe |> return ab.stage_slot <|
+<|
+
+func ota_ab_stage_version(ptr<OtaAB> ab) -> u32 |>
+    unsafe |> return ab.stage_version <|
+<|
+
+func ota_ab_stage_rollback_floor(ptr<OtaAB> ab) -> u32 |>
+    unsafe |> return ab.stage_rollback_floor <|
+<|
+
+func ota_ab_stage_flags(ptr<OtaAB> ab) -> u16 |>
+    unsafe |> return ab.stage_flags <|
+<|
+
+func ota_ab_stage_size(ptr<OtaAB> ab) -> u32 |>
+    unsafe |> return ab.stage_size <|
+<|
+
+func ota_ab_stage_crc(ptr<OtaAB> ab) -> u32 |>
+    unsafe |> return ab.stage_crc <|
+<|
+
+func ota_ab_stage_hw(ptr<OtaAB> ab) -> u32 |>
+    unsafe |> return ab.stage_hw <|
+<|
+
+func ota_ab_begin(ptr<OtaAB> ab) -> Result<i32, OtaAbError> |>
+    unsafe |>
+        if ab.state != 0 |> return Err(OtaAbError.InvalidState) <|
+        ota_ab_clear_stage(ab)
+        let target: i32 = 1 - ab.active
+        let tbit: i32 = 1 << target
+        ab.valid_mask = ab.valid_mask & (3 - tbit)
+        ab.stage_slot = target
+        ab.state = 1
+        return Ok(target)
+    <|
+<|
+
+func ota_ab_stage_ready(ptr<OtaAB> ab, OtaPolicyInfo info, u16 header_flags, u32 payload_len, u32 crc) -> Result<i32, OtaAbError> |>
+    unsafe |>
+        if ab.state != 1 |> return Err(OtaAbError.InvalidState) <|
+        if ab.stage_slot != (1 - ab.active) |> return Err(OtaAbError.InvalidState) <|
+        let current: u32 = ota_ab_active_version(ab)
+        if info.version <= current |> return Err(OtaAbError.VersionNotNewer) <|
+        if info.rollback_floor < ab.rollback_floor |> return Err(OtaAbError.RollbackFloorTooLow) <|
+        if info.rollback_floor > info.version |> return Err(OtaAbError.RollbackFloorAboveVersion) <|
+        ab.stage_version = info.version
+        ab.stage_rollback_floor = info.rollback_floor
+        ab.stage_flags = header_flags
+        ab.stage_size = payload_len
+        ab.stage_crc = crc
+        ab.stage_hw = info.hw_id
+        ab.state = 2
+        return Ok(ab.stage_slot)
+    <|
+<|
+
+func ota_ab_abort(ptr<OtaAB> ab) -> Result<i32, OtaAbError> |>
+    unsafe |>
+        if ab.state != 1 && ab.state != 2 |> return Err(OtaAbError.InvalidState) <|
+        ota_ab_clear_stage(ab)
+        ab.state = 0
+        return Ok(ab.active)
+    <|
+<|
+
+func ota_ab_commit(ptr<OtaAB> ab) -> Result<i32, OtaAbError> |>
+    unsafe |>
+        if ab.state != 2 |> return Err(OtaAbError.InvalidState) <|
+        let target: i32 = ab.stage_slot
+        if target != (1 - ab.active) |> return Err(OtaAbError.InvalidState) <|
+        if target == 0 |>
+            ab.ver_a = ab.stage_version
+            ab.valid_mask = ab.valid_mask | 1
+        <| else |>
+            ab.ver_b = ab.stage_version
+            ab.valid_mask = ab.valid_mask | 2
+        <|
+        ab.active = target
+        ab.state = 3
+        return Ok(target)
+    <|
+<|
+
+func ota_ab_confirm(ptr<OtaAB> ab) -> Result<i32, OtaAbError> |>
+    unsafe |>
+        if ab.state != 3 |> return Err(OtaAbError.InvalidState) <|
+        ab.rollback_floor = ab.stage_rollback_floor
+        ota_ab_clear_stage(ab)
+        ab.state = 0
+        return Ok(ab.active)
+    <|
+<|
+
+func ota_ab_rollback(ptr<OtaAB> ab) -> Result<i32, OtaAbError> |>
+    unsafe |>
+        let st: i32 = ab.state
+        if st == 3 |>
+            let trial: i32 = ab.active
+            let tbit: i32 = 1 << trial
+            let target: i32 = 1 - trial
+            let bit: i32 = 1 << target
+            if (ab.valid_mask & bit) == 0 |> return Err(OtaAbError.SlotInvalid) <|
+            ab.valid_mask = ab.valid_mask & (3 - tbit)
+            ab.active = target
+            ota_ab_clear_stage(ab)
+            ab.state = 0
+            return Ok(target)
+        <|
+        if st == 0 |>
+            let target: i32 = 1 - ab.active
+            let bit: i32 = 1 << target
+            if (ab.valid_mask & bit) == 0 |> return Err(OtaAbError.SlotInvalid) <|
+            let v: u32 = ota_ab_version(ab, target)
+            if v < ab.rollback_floor |> return Err(OtaAbError.RollbackBlocked) <|
+            ab.active = target
+            return Ok(target)
+        <|
+        return Err(OtaAbError.InvalidState)
+    <|
+<|
+
+func ota_ab_export(ptr<OtaAB> ab, slice<u8> out) -> Result<i32, OtaAbError> |>
+    unsafe |>
+        let st: i32 = ab.state
+        if st < 0 || st > 3 |> return Err(OtaAbError.InvalidState) <|
+        if len(out) < 52 |> return Err(OtaAbError.NoSpace) <|
+        let est: i32 = 0
+        let is_trial: i32 = 0
+        if st == 3 |>
+            est = 3
+            is_trial = 1
+        <|
+        let o_slot: i32 = 0
+        let o_sver: u32 = 0 as u32
+        let o_sfloor: u32 = 0 as u32
+        let o_sflags: u16 = 0 as u16
+        let o_ssize: u32 = 0 as u32
+        let o_scrc: u32 = 0 as u32
+        let o_shw: u32 = 0 as u32
+        if is_trial != 0 |>
+            o_slot = ab.stage_slot
+            o_sver = ab.stage_version
+            o_sfloor = ab.stage_rollback_floor
+            o_sflags = ab.stage_flags
+            o_ssize = ab.stage_size
+            o_scrc = ab.stage_crc
+            o_shw = ab.stage_hw
+        <|
+        out[0] = 79
+        out[1] = 65
+        out[2] = 66
+        out[3] = 49
+        out[4] = ab.active as u8
+        out[5] = est as u8
+        out[6] = ab.valid_mask as u8
+        out[7] = 0
+        ota_ab_put32(out, 8, ab.ver_a)
+        ota_ab_put32(out, 12, ab.ver_b)
+        ota_ab_put32(out, 16, ab.rollback_floor)
+        out[20] = o_slot as u8
+        out[21] = 0
+        out[22] = 0
+        out[23] = 0
+        ota_ab_put32(out, 24, o_sver)
+        ota_ab_put32(out, 28, o_sfloor)
+        ota_ab_put16(out, 32, o_sflags)
+        out[34] = 0
+        out[35] = 0
+        ota_ab_put32(out, 36, o_ssize)
+        ota_ab_put32(out, 40, o_scrc)
+        ota_ab_put32(out, 44, o_shw)
+        let crc: u32 = ota_crc32(out[0..48])
+        ota_ab_put32(out, 48, crc)
+        return Ok(52)
+    <|
+<|
+
+func ota_ab_import(slice<u8> rec) -> Result<OtaAB, OtaAbError> |>
+    if len(rec) != 52 |> return Err(OtaAbError.BadRecord) <|
+    if rec[0] != 79 || rec[1] != 65 || rec[2] != 66 || rec[3] != 49 |>
+        return Err(OtaAbError.BadRecord)
+    <|
+    let crc: u32 = ota_u32le(rec, 48)
+    if ota_crc32(rec[0..48]) != crc |> return Err(OtaAbError.BadCrc) <|
+    let active: i32 = rec[4] as i32
+    let st: i32 = rec[5] as i32
+    let mask: i32 = rec[6] as i32
+    if rec[7] != 0 |> return Err(OtaAbError.BadRecord) <|
+    if active != 0 && active != 1 |> return Err(OtaAbError.BadSlot) <|
+    if mask < 1 || mask > 3 |> return Err(OtaAbError.BadRecord) <|
+    let abit: i32 = 1 << active
+    if (mask & abit) == 0 |> return Err(OtaAbError.BadRecord) <|
+    if st != 0 && st != 3 |> return Err(OtaAbError.BadRecord) <|
+    let va: u32 = ota_u32le(rec, 8)
+    let vb: u32 = ota_u32le(rec, 12)
+    let rfloor: u32 = ota_u32le(rec, 16)
+    let aver: u32 = va
+    if active == 1 |> aver = vb <|
+    if aver < rfloor |> return Err(OtaAbError.BadRecord) <|
+    if st == 0 |>
+        let i: i32 = 20
+        while i < 48 |>
+            if rec[i] != 0 |> return Err(OtaAbError.BadRecord) <|
+            i = i + 1
+        <|
+        return Ok(OtaAB{
+            active: active,
+            valid_mask: mask,
+            ver_a: va,
+            ver_b: vb,
+            rollback_floor: rfloor,
+            state: 0,
+            stage_slot: 0,
+            stage_version: 0 as u32,
+            stage_rollback_floor: 0 as u32,
+            stage_flags: 0 as u16,
+            stage_size: 0 as u32,
+            stage_crc: 0 as u32,
+            stage_hw: 0 as u32
+        })
+    <|
+    let sslot: i32 = rec[20] as i32
+    if sslot != 0 && sslot != 1 |> return Err(OtaAbError.BadRecord) <|
+    if sslot != active |> return Err(OtaAbError.BadRecord) <|
+    if rec[21] != 0 || rec[22] != 0 || rec[23] != 0 || rec[34] != 0 || rec[35] != 0 |>
+        return Err(OtaAbError.BadRecord)
+    <|
+    let other: i32 = 1 - active
+    let obit: i32 = 1 << other
+    if (mask & obit) == 0 |> return Err(OtaAbError.BadRecord) <|
+    let sver: u32 = ota_u32le(rec, 24)
+    let sfloor: u32 = ota_u32le(rec, 28)
+    let sflags: u16 = ota_u16le(rec, 32)
+    let ssize: u32 = ota_u32le(rec, 36)
+    let scrc: u32 = ota_u32le(rec, 40)
+    let shw: u32 = ota_u32le(rec, 44)
+    if sver != aver |> return Err(OtaAbError.BadRecord) <|
+    if sfloor < rfloor || sfloor > sver |> return Err(OtaAbError.BadRecord) <|
+    return Ok(OtaAB{
+        active: active,
+        valid_mask: mask,
+        ver_a: va,
+        ver_b: vb,
+        rollback_floor: rfloor,
+        state: 3,
+        stage_slot: sslot,
+        stage_version: sver,
+        stage_rollback_floor: sfloor,
+        stage_flags: sflags,
+        stage_size: ssize,
+        stage_crc: scrc,
+        stage_hw: shw
+    })
+<|

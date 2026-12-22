@@ -1,0 +1,34 @@
+crc ok=1 split=1
+init phase=0 total=0 received=0 flags=0 crc=0
+valid phase=2 received=14 total=14 flags=7 crc=339497790 storage=14 last=1
+payload_match=1
+manifest parse=1 entries=2
+extra ok=0 err=0
+reset phase=0 received=0 total=0 crc=0 flags=0
+bad_magic err=1 at=16 phase=3
+failed_sticky ok=0 err=0
+bad_version err=2 at=16 phase=3
+too_large err=3 at=16 phase=3
+bad_crc err=4 at=30 phase=3
+empty phase=2 received=0 total=0 flags=5 last=0 storage=0
+empty_extra ok=0 err=0
+partial_header phase=0 received=0
+partial_payload phase=1 received=5
+partial_reset phase=0 received=0
+policy ok=1 hw=11223344 ver=5 floor=4 fw=8
+policy rejects hw=7 flags_req=8 flags_forb=8 ver=9 floor_low=10 floor_high=11 missing_hw=3 missing_ver=4 missing_floor=5 missing_fw=6 bad_width=1 dup=2 bad_tlv=0
+ab init ok=1 active=0 ver=3 floor=2 mask=1 state=0
+ab begin ok=1 slot=1 state=1 mask=1
+ab staging_mark ok=1 len=52 import_ok=1 active=0 mask=1 state=0
+ab stage ok=1 slot=1 state=2 ver=5 floor=4 flags=5 size=36 crc=2802339131 hw=11223344
+ab commit ok=1 active=1 state=3 va=3 vb=5 mask=3 floor=2
+ab trial_record ok=1 len=52 import_ok=1 active=1 state=3 slot=1 ver=5 floor=4
+ab bad_record ok=0 err=3
+ab confirm ok=1 active=1 state=0 floor=4 mask=3
+ab final_record ok=1 import_ok=1 active=1 floor=4 state=0
+ab rollback_blocked ok=0 err=6 active=1
+ab trial_rollback ok=1 active=0 state=0 mask=1 floor=2 bvalid=0
+transport cobs rc=0 phase=2 stored=36 match=1 ends=1 event=2
+transport slip rc=0 phase=2 stored=36 match=1 ends=1 event=2
+transport cobs_noise rc=0 phase=2 ends=1 last_event=0
+stream errors mode=0 limit=1 bad=2 too_large=3 q1=0

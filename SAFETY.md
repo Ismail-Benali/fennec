@@ -303,6 +303,50 @@ partial frames, duplicate replay and invalid configs; Linux CI also runs this
 harness under ASan/UBSan. Its fixed-size state is reentrant only when a
 separate `Gateway` value is owned by one execution context at a time.
 
+`tests/ota_updater/` exercises the streaming FOTA upload state machine in
+`examples/ota_updater/updater.fncx`. The component accepts one byte at a time,
+starts in `Header` phase, validates the 16-byte FOTA header, enforces the
+configured `max_payload` limit before any payload byte is accepted, updates
+CRC-32 incrementally, enters `Ready` only after the declared payload length and
+CRC match, and enters `Failed` on `BadMagic`, `BadVersion`, `TooLarge` or
+`BadCrc`. `upd_feed` returns `BadState` after `Ready` or `Failed` until
+`upd_reset`; the host stores payload bytes itself and must only commit them
+after `Ready`.
+
+`lib/framing.fncx` supplies the streaming COBS/SLIP decoder used in front of
+the updater. It reports `Ok(0)` for no output, `Ok(1)` with one decoded byte,
+`Ok(2)` at a frame end, and `BadFraming`/`TooLarge` on malformed or oversized
+frames; oversized or malformed input is discarded until the next delimiter.
+The host must still enforce its own inter-byte/frame deadlines and buffer
+limits.
+
+`ota_policy_check` validates the TLV policy fields: hardware id, image version,
+rollback floor and non-empty firmware bytes, plus required/forbidden header
+flags. It rejects duplicates, malformed widths, missing fields, wrong
+hardware, non-increasing versions and rollback-floor violations. The `OtaAB`
+state machine models two slots and trial boot: `begin` invalidates the target
+slot before the host writes it and exports safe metadata in place of partial
+staging; `stage_ready` requires a newer version and a floor not below the
+current floor and not above the version; `commit` switches active slot and
+enters trial without moving the rollback floor; `confirm` applies the staged
+floor; trial rollback invalidates the rejected image and returns to the old
+slot; idle rollback requires a valid target at or above the rollback floor.
+Exported records are 52 bytes with `OAB1` magic and CRC-32; import accepts only
+stable or trial records. The host must persist the post-`begin` safe metadata
+before erasing the inactive slot and the trial record before switching boot
+slots, and must implement the actual flash writes and boot selection. CRC-32 is
+an integrity check, not authentication: the host must separately verify a
+cryptographic signature and secure-boot/anti-rollback policy. None of these
+components write flash, verify signatures or provide confidentiality.
+
+`tests/ota_updater/fuzz.c` runs 100,000 deterministic OTA frames, split and
+truncated feeds, corrupted headers, overlarge payloads and bad CRCs, then
+100,000 streaming COBS/SLIP cases, 100,000 TLV policy cases and 20,000 A/B
+state-machine runs against independent C references; Linux CI also runs the
+harness under ASan/UBSan. Fixed-size state is reentrant only when a separate
+`OtaUpdate`, `FramingStream` or `OtaAB` value is owned by one execution context
+at a time.
+
 Checking the libc claim means checking the generated C and the link map, not
 just the Fennec source. `extern` declarations, imported C headers and linked
 host libraries can always add dependencies.
@@ -361,10 +405,10 @@ contract.
    the linker script and vector table.
 6. Build the C host or bare-metal image with the same ABI and flags, and run
    sanitizers where the target supports them (ASan/UBSan on hosted builds).
-   Run the deterministic fuzz/tests (`tests/modbus`, `tests/ota`,
-   `tests/framing`, `tests/modbus_stream`, `tests/industrial_bridge`,
-   `tests/modbus_gateway`, `tests/minimal`, `tests/kernel`,
-   `tests/kernel_negative`) and add tests for every new parser or boundary.
+  Run the deterministic fuzz/tests (`tests/modbus`, `tests/ota`,
+  `tests/framing`, `tests/modbus_stream`, `tests/industrial_bridge`,
+  `tests/modbus_gateway`, `tests/ota_updater`, `tests/minimal`, `tests/kernel`,
+  `tests/kernel_negative`) and add tests for every new parser or boundary.
 7. For bare-metal builds, verify `-nostdlib` and the link map: unresolved
    symbols should be only intended `extern` functions, target support and
    compiler runtime (`libgcc`). Check stack usage, interrupt safety and that
