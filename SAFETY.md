@@ -257,6 +257,44 @@ and they are not suitable for the kernel profile. `lib/ring.fnc` is a
 fixed-capacity allocation-free ring buffer and can be used in freestanding or
 kernel code.
 
+### 5.1 Low-level Assembly and Architecture-Specific Code
+
+Choose the narrowest tool for the job:
+
+| Task | Approach |
+| --- | --- |
+| Simple operation (`nop`, `wfi`, interrupt enable/disable, fence) | Link the matching `lib/arch_arm.fncx` or `lib/arch_rv32.fncx` wrapper |
+| Larger routine (context switch, startup, low-level ISR) | External `.S` file called through `extern "C"` |
+| Small custom sequence | Direct `asm` inside `unsafe` as a last resort |
+
+Architecture wrappers are target-specific, not portable: `lib/arch_arm.fncx`
+contains Thumb-2 instructions and `lib/arch_rv32.fncx` contains RV32I
+instructions. Importing the wrong module fails at assembly time rather than
+being silently adapted. There is no compiler `cfg` or automatic target
+selection. `tests/arch_arm/` and `tests/arch_rv32/` execute `nop` and
+interrupt/fence wrappers under QEMU; `wfi` wrappers are compiled and linked
+only because executing `wfi` without an interrupt or timer wake source hangs.
+
+For external `.S` routines, declare the symbol with `extern "C"` and link the
+assembly object with the generated C, target startup/support files and linker
+script. Fennec does not add an extra-sources flag; `fennec --freestanding
+app.fnc build/app.c` emits C and the target toolchain performs the link.
+`tests/asm_external/` exercises this path on Cortex-M3 and RV32 in QEMU.
+
+Strict rules for inline assembly remain:
+
+- `asm` is rejected outside `unsafe`;
+- operands are raw pointers `ptr<T>` or values of the matching type; `ref<T>`,
+  `refmut<T>`, slices and borrowed references are not accepted as operands;
+- clobbers are never inferred; the programmer must list `"memory"`, `"cc"`,
+  register clobbers and any other target-specific effects;
+- an `asm` `"memory"` clobber prevents compiler reordering only; it does not
+  emit a hardware memory barrier. `atomic_fence()` emits
+  `__atomic_thread_fence(__ATOMIC_SEQ_CST)`, whose hardware lowering depends on
+  the target and compiler;
+- constraints, template syntax, ABI and interrupt context are the programmer's
+  responsibility and must be reviewed against the target compiler manual.
+
 ## 6. Minimal, freestanding and library output
 
 Minimal runtime selection applies to `--freestanding` builds and all
@@ -537,8 +575,10 @@ contract.
   `tests/framing`, `tests/modbus_stream`, `tests/isotp`,
   `tests/industrial_bridge`, `tests/modbus_gateway`, `tests/ota_updater`,
   `tests/ota_installer`, `tests/modbus_ascii`, `tests/crc`,
-  `tests/runtime_safety`, `tests/minimal`, `tests/kernel`,
+  `tests/runtime_safety`, `tests/arch_arm`, `tests/arch_rv32`,
+  `tests/asm_external`, `tests/minimal`, `tests/kernel`,
   `tests/kernel_negative`) and add tests for every new parser or boundary.
+  For `.S` files, also review the assembly source and target ABI by hand.
 7. For bare-metal builds, verify `-nostdlib` and the link map: unresolved
    symbols should be only intended `extern` functions, target support and
    compiler runtime (`libgcc`). Check stack usage, interrupt safety and that

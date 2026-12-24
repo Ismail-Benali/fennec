@@ -65,6 +65,10 @@ The following are explicitly not guaranteed:
 - Thread safety, reentrancy, interrupt safety, atomic ordering beyond the
   documented compiler builtins, and stack-usage or worst-case execution-time
   bounds. These depend on the target, interrupts, stacks, and calling code.
+- Portability or correctness of architecture-specific wrappers
+  (`lib/arch_arm.fncx`, `lib/arch_rv32.fncx`) and external `.S` routines.
+  These are intentionally target-specific and are part of the reviewed
+  low-level assembly surface.
 - Filesystem, network, clock, entropy, and other operating-system services.
   Kernel-profile and freestanding builds intentionally exclude them.
 - Secure boot, firmware signature verification, anti-rollback enforcement, and
@@ -85,8 +89,8 @@ The following are explicitly not guaranteed:
 - Dynamic `printf`/`print` format strings. Literal formats are checked at
   compile time; non-literal formats are not validated, so untrusted data must
   be passed as `%s`, never as the format string.
-- Self-hosting completeness. The self-hosted lexer is a learning and
-  bootstrapping step, not the production compiler.
+- Self-hosting completeness. The self-hosted lexer and parser are learning
+  and bootstrapping steps, not the production compiler.
 
 ## 4. Trust boundaries
 
@@ -95,9 +99,10 @@ Review these boundaries before integrating a Fennec component:
 1. **Generated C and the C toolchain.** Fennec emits C that relies on GNU C
    extensions in several places. The selected compiler, warning flags, and
    target ABI are part of the trusted computing base.
-2. **`unsafe` blocks.** Raw pointer dereferences, pointer arithmetic, casts,
-   inline assembly, atomics, and kernel entry points are programmer
-   responsibility. Keep them small and audit each one.
+2. **`unsafe` blocks and assembly.** Raw pointer dereferences, pointer
+   arithmetic, casts, inline assembly, atomics, and kernel entry points are
+   programmer responsibility. Architecture wrappers and external `.S` files
+   are also low-level assembly surfaces; keep them small and audit each one.
 3. **`extern "C"` declarations.** Verify function signatures, calling
    convention, integer widths, struct layout, nullability, buffer lengths, and
    ownership assumptions against the linked C. Use `fennec ffi --strict` in
@@ -124,8 +129,10 @@ For a component intended for production:
   Add deterministic tests for every externally reachable error path.
 - Run `fennec ffi <files> --strict` and review every reported `extern`,
   exported function, struct, and risky construct.
-- Inspect every `unsafe` block, `extern` call, raw pointer, inline `asm`, and
-  kernel entry point.
+- Inspect every `unsafe` block, `extern` call, raw pointer, inline `asm`,
+  external `.S` routine, architecture wrapper, and kernel entry point. Use
+  wrappers for simple operations and `.S` for larger routines; direct inline
+  `asm` is the last resort.
 - Check that allocation-free and kernel-profile outputs contain no forbidden
   runtime helpers, libc allocation, stdio, file, or formatting services.
 - Confirm that no untrusted value can become a format string, array length,

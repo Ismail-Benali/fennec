@@ -294,6 +294,101 @@ foreach ($case in $crossCases) {
     }
 }
 
+# Architecture wrappers and external .S link tests.
+# WFI wrappers are compiled and linked only; executing them needs a wake source.
+$archdir = Join-Path $build "arch"
+New-Item -ItemType Directory -Path $archdir -Force | Out-Null
+$archCases = @(
+    @{ name = "arch_arm"; target = "cortex-m3"; cc = "arm-none-eabi-gcc";
+       flags = @("-mthumb", "-mcpu=cortex-m3"); qemu = "qemu-system-arm";
+       qargs = @("-M", "lm3s6965evb", "-display", "none", "-serial", "stdio", "-monitor", "none", "-semihosting-config", "enable=on,target=native");
+       run = "arch_arm/run.fnc"; wfi = "arch_arm/wfi.fnc"; runexp = "arch_arm/run.expected";
+       ext = "asm_external/asm_add_arm.S"; extexp = "asm_external/app.expected" },
+    @{ name = "arch_rv32"; target = "riscv32"; cc = "riscv64-unknown-elf-gcc";
+       flags = @("-march=rv32i", "-mabi=ilp32"); qemu = "qemu-system-riscv32";
+       qargs = @("-M", "virt", "-bios", "none", "-display", "none", "-serial", "stdio", "-monitor", "none");
+       run = "arch_rv32/run.fnc"; wfi = "arch_rv32/wfi.fnc"; runexp = "arch_rv32/run.expected";
+       ext = "asm_external/asm_add_rv32.S"; extexp = "asm_external/app.expected" }
+)
+foreach ($ac in $archCases) {
+    if (-not (Get-Command $ac.cc -ErrorAction SilentlyContinue)) {
+        Write-Host "skip $($ac.name) ($($ac.cc) not found)"
+        continue
+    }
+    if (-not (Get-Command $ac.qemu -ErrorAction SilentlyContinue)) {
+        Write-Host "skip $($ac.name) ($($ac.qemu) not found)"
+        continue
+    }
+    $wfielf = Join-Path $archdir ($ac.name + "_wfi.elf")
+    $out = & $fennec cross (Join-Path $root $ac.wfi) --target $ac.target -o $wfielf 2>&1
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "FAIL $($ac.name)_wfi (fennec cross): $out"
+        $fail++
+    } else {
+        Write-Host "ok   $($ac.name)_wfi"
+        $pass++
+    }
+    $elf = Join-Path $archdir ($ac.name + ".elf")
+    $out = & $fennec cross (Join-Path $root $ac.run) --target $ac.target -o $elf 2>&1
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "FAIL $($ac.name) (fennec cross): $out"
+        $fail++
+    } else {
+        $qargs = @($ac.qargs) + @("-kernel", $elf)
+        $actual = Normalize (& $ac.qemu @qargs 2>&1 | Out-String)
+        $qexit = $LASTEXITCODE
+        $expected = Normalize (Get-Content -LiteralPath (Join-Path $root $ac.runexp) -Raw)
+        if ($qexit -ne 0) {
+            Write-Host "FAIL $($ac.name) (qemu exit $qexit)"
+            $fail++
+        } elseif ($actual -ne $expected) {
+            Write-Host "FAIL $($ac.name) (output mismatch)"
+            Write-Host "  expected: '$expected'"
+            Write-Host "  actual:   '$actual'"
+            $fail++
+        } else {
+            Write-Host "ok   $($ac.name)"
+            $pass++
+        }
+    }
+    $extc = Join-Path $archdir ($ac.name + "_asm_external.c")
+    $out = & $fennec --freestanding (Join-Path $root "asm_external/app.fnc") $extc 2>&1
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "FAIL asm_external_$($ac.name) (fennec): $out"
+        $fail++
+        continue
+    }
+    $extelf = Join-Path $archdir ($ac.name + "_asm_external.elf")
+    $tbase = Join-Path $proj ("targets/" + $ac.target)
+    $ccArgs = @("-std=c11", "-O2", "-ffreestanding", "-nostdlib", "-ffunction-sections", "-fdata-sections") +
+              @($ac.flags) +
+              @("-Wl,--gc-sections", "-Wl,--no-warn-rwx-segments", ("-Wl,-T," + (Join-Path $tbase "link.ld")),
+                "-o", $extelf, $extc, (Join-Path $root $ac.ext),
+                (Join-Path $tbase "startup.S"), (Join-Path $tbase "support.c"), "-lgcc")
+    $cc = & $ac.cc @ccArgs 2>&1
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "FAIL asm_external_$($ac.name) (link): $cc"
+        $fail++
+        continue
+    }
+    $qargs = @($ac.qargs) + @("-kernel", $extelf)
+    $actual = Normalize (& $ac.qemu @qargs 2>&1 | Out-String)
+    $qexit = $LASTEXITCODE
+    $expected = Normalize (Get-Content -LiteralPath (Join-Path $root $ac.extexp) -Raw)
+    if ($qexit -ne 0) {
+        Write-Host "FAIL asm_external_$($ac.name) (qemu exit $qexit)"
+        $fail++
+    } elseif ($actual -ne $expected) {
+        Write-Host "FAIL asm_external_$($ac.name) (output mismatch)"
+        Write-Host "  expected: '$expected'"
+        Write-Host "  actual:   '$actual'"
+        $fail++
+    } else {
+        Write-Host "ok   asm_external_$($ac.name)"
+        $pass++
+    }
+}
+
 # Goal 3: minimal freestanding static libraries (--freestanding).
 # Each library must compile cleanly with -ffreestanding, contain no libc or
 # allocation/printf runtime unless requested, and drive a C host correctly.

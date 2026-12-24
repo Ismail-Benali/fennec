@@ -1,0 +1,20 @@
+// Target: RV32I (tested on QEMU virt).
+// Architecture-specific low-level wrappers; use only on the matching target.
+
+func rv_nop() |>
+    unsafe |>
+        asm("nop")
+    <|
+<|
+
+func rv_wfi() |>
+    unsafe |>
+        asm("wfi", "memory")
+    <|
+<|
+
+func rv_fence() |>
+    unsafe |>
+        asm("fence iorw, iorw", "memory")
+    <|
+<|

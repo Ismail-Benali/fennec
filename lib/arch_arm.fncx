@@ -1,0 +1,26 @@
+// Target: ARM Cortex-M (Thumb-2), tested on Cortex-M3.
+// Architecture-specific low-level wrappers; use only on the matching target.
+
+func arm_nop() |>
+    unsafe |>
+        asm("nop")
+    <|
+<|
+
+func arm_wfi() |>
+    unsafe |>
+        asm("wfi", "memory")
+    <|
+<|
+
+func arm_enable_interrupts() |>
+    unsafe |>
+        asm("cpsie i", "memory")
+    <|
+<|
+
+func arm_disable_interrupts() |>
+    unsafe |>
+        asm("cpsid i", "memory")
+    <|
+<|

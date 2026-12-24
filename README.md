@@ -1037,18 +1037,68 @@ add/sub/bitwise forms require an integer target. No C11 `<stdatomic.h>` type is
 required in Fennec source.
 
 `asm` takes a template string literal and, optionally, clobber constraints and
-one output/input operand pair:
+one output/input operand pair or two output operands plus one input:
 
 ```fennec
 unsafe |>
     let r: i32 = asm("mov %1, %0", "=r", &out, "r", value, "cc, memory")
+    let a: i32 = 10
+    let b: i32 = 20
+    let first: i32 = asm("mov %2, %0; mov %2, %1", "=r", &a, "=r", &b, "r", value)
 <|
 ```
 
-Forms are `asm(template)`, `asm(template, clobbers)`, or
-`asm(template, out_constraint, out_ptr, in_constraint, in_value [, clobbers])`.
-Output constraints start with `=` or `+`; `%0` is the output and `%1` is the
-input. Clobber strings are comma-separated names such as `"cc, memory"`.
+Forms are `asm(template)`, `asm(template, clobbers)`,
+`asm(template, out_constraint, out_ptr, in_constraint, in_value [, clobbers])`,
+and the 7/8-argument two-output form
+`asm(template, out1_constraint, out1_ptr, out2_constraint, out2_ptr,
+in_constraint, in_value [, clobbers])`. Output constraints start with `=` or
+`+`; outputs are non-void raw pointers of the same type, `%0`/`%1` name the
+outputs, `%2` names the input, and the two-output form yields the first output.
+Clobber strings are comma-separated names such as `"cc, memory"`.
+
+`atomic_fence()` uses `__atomic_thread_fence(__ATOMIC_SEQ_CST)`; whether that
+lowers to a hardware barrier instruction depends on the target and compiler.
+An `asm` clobber named `"memory"` is a compiler barrier only and does not emit
+a hardware fence by itself.
+
+#### Architecture-specific wrappers and external `.S`
+
+Low-level helpers live in target-specific modules rather than a portable
+`std.arch`:
+
+```fennec
+import lib.arch_arm
+
+func main() |>
+    arm_disable_interrupts()
+    arm_nop()
+    arm_enable_interrupts()
+<|
+```
+
+`lib/arch_arm.fncx` provides `arm_nop`, `arm_wfi`,
+`arm_enable_interrupts` and `arm_disable_interrupts` for Cortex-M (Thumb-2).
+`lib/arch_rv32.fncx` provides `rv_nop`, `rv_wfi` and `rv_fence` for RV32I. They
+wrap one `asm` inside `unsafe`; importing the wrong architecture fails at the
+assembler. There is no compiler `cfg` or automatic target selection, and these
+modules are not meant for hosted x86 or as portable APIs.
+
+For startup code, context switching and other larger assembly routines, keep
+the implementation in an external `.S` file and declare it with
+`extern "C"`:
+
+```fennec
+extern "C" func asm_add(i32 a, i32 b) -> i32;
+```
+
+`fennec --freestanding app.fnc build/app.c` emits C only; link that C with the
+target startup/support files and the `.S` file using the target toolchain.
+`tests/asm_external/` does this for Cortex-M3 and RV32 and checks the result in
+QEMU. `tests/arch_arm/` and `tests/arch_rv32/` execute the non-blocking wrappers
+and compile-only-test `wfi`, because executing `wfi` without a wake source hangs.
+Direct inline `asm` remains the last resort for small target-specific
+sequences; clobber strings and constraints are never inferred by Fennec.
 
 Function attributes are placed before `func`:
 
@@ -1212,7 +1262,7 @@ emits C from the already-checked AST.
 | `editors/vscode/` | VS Code syntax highlighting, language configuration and snippets |
 | `selfhost/lexer.fnc` | Fennec-written lexer (start of the self-hosted compiler) |
 | `selfhost/parser.fnc` | Fennec-written recursive-descent parser reporting token/statement counters and first error line |
-| `lib/` | Fennec standard-library modules (`str.fnc`, `map.fnc`, `vec.fnc`, `string.fnc`, `path.fnc`, `io.fnc`, `ring.fnc`, `hex.fncx`, `crc.fncx`, ...) and the reference `modbus.fncx` / `modbus_ascii.fncx` / `ota.fncx` / `framing.fncx` / `modbus_stream.fncx` / `isotp.fncx` components |
+| `lib/` | Fennec standard-library modules (`str.fnc`, `map.fnc`, `vec.fnc`, `string.fnc`, `path.fnc`, `io.fnc`, `ring.fnc`, `hex.fncx`, `crc.fncx`, `arch_arm.fncx`, `arch_rv32.fncx`, ...) and the reference `modbus.fncx` / `modbus_ascii.fncx` / `ota.fncx` / `framing.fncx` / `modbus_stream.fncx` / `isotp.fncx` components |
 | `examples/industrial_bridge/` | Kernel-profile SLIP/RTU <-> Modbus TCP gateway component |
 | `examples/modbus_gateway/` | Kernel-profile single-slave RS-485 Modbus RTU <-> Modbus TCP gateway state machine |
 | `examples/ota_updater/` | Kernel-profile streaming FOTA upload with incremental CRC-32, framing integration, policy checks, A/B staging and central boot decision helper |
@@ -1234,6 +1284,8 @@ emits C from the already-checked AST.
 | `tests/ota_updater/` | C host and deterministic fuzz harness for the streaming OTA updater |
 | `tests/ota_installer/` | Integrated dual-bank flash, boot-selection, rollback and NOR power-loss journal simulations for OTA |
 | `tests/ota_isotp/` | End-to-end OTA over ISO-TP host combining classic CAN/COBS and CAN FD/SLIP links with flow control, framing, policy and A/B staging |
+| `tests/arch_arm/`, `tests/arch_rv32/` | Architecture wrapper compile and QEMU tests (WFI is compile-only) |
+| `tests/asm_external/` | `extern "C"` plus external `.S` link and QEMU tests for Cortex-M3 and RV32 |
 | `tests/targets/` | Bare-metal cross-compile + QEMU test program |
 | `tests/kernel/` | Kernel-profile library + C host tests (Modbus, Modbus ASCII, OTA, framing, ISO-TP, CRC, atomics) |
 | `tests/kernel_negative/` | Features rejected by `fennec lib --kernel` |
@@ -1335,6 +1387,9 @@ Fennec is an early but usable language. Implemented and tested:
   Core 1.0 declarations, statements, types and expressions with error-line
   reporting; malformed C-supplied slices are exercised at the runtime boundary
   in `tests/runtime_safety/`
+- architecture-specific wrappers (`lib/arch_arm.fncx`, `lib/arch_rv32.fncx`)
+  and external `.S` routines called through `extern "C"`, tested on Cortex-M3
+  and RV32 QEMU targets
 - diagnostics include a source excerpt and caret in addition to
   `file:line:col: error: message`
 - a unified driver: `fennec run`, `fennec check`, `fennec test`, `fennec build`,
@@ -1342,13 +1397,13 @@ Fennec is an early but usable language. Implemented and tested:
 
 Test suites: `tests/run.ps1` (golden outputs, the static-library link test,
 deterministic fuzz tests, bare-metal QEMU targets when the cross tools are
-installed, 5 minimal freestanding library tests, 8 kernel-profile library tests
-and the industrial bridge, Modbus gateway, Modbus ASCII, OTA updater, ISO-TP,
-OTA installer and OTA-over-ISO-TP tests) and `tests/negative.ps1` (rejected
-programs, run-time checks, kernel-profile rejections and the diagnostic excerpt
-check), or `fennec test`. Current baseline: 93 positive checks, 97 negative
-checks and 5 Python tool tests passing. CI also builds and tests with Clang on
-Linux.
+installed, 5 minimal freestanding library tests, 8 kernel-profile library tests,
+architecture wrapper and external `.S` QEMU tests, and the industrial bridge,
+Modbus gateway, Modbus ASCII, OTA updater, ISO-TP, OTA installer and
+OTA-over-ISO-TP tests) and `tests/negative.ps1` (rejected programs, run-time
+checks, kernel-profile rejections and the diagnostic excerpt check), or
+`fennec test`. Current baseline: 99 positive checks, 97 negative checks and
+5 Python tool tests passing. CI also builds and tests with Clang on Linux.
 
 Still planned:
 
