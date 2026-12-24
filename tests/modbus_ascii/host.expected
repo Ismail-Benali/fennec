@@ -1,0 +1,15 @@
+lrc=247
+encode ok=1 val=17 err=0 bytes=3A30353033303030303030303146370D0A
+decode ok=1 val=6 err=0 bytes=050300000001
+lower ok=1 val=6 err=0 bytes=050300000001
+encode_small ok=0 err=6
+decode_small ok=0 err=6
+encode_empty ok=0 err=5
+bad_start ok=0 err=0
+bad_end ok=0 err=1
+too_short ok=0 err=7
+odd ok=0 err=2
+bad_hex ok=0 err=3
+bad_lrc ok=0 err=4
+too_big ok=0 err=5
+encode_big ok=0 err=5

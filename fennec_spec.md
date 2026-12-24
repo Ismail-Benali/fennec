@@ -477,26 +477,32 @@ compile to GCC/Clang `__atomic_*` builtins with `__ATOMIC_SEQ_CST`; no
 `<stdatomic.h>` types are required. The compiler does not add synchronization
 around other runtime state or prove user-level lock-freedom.
 
-`asm` accepts a template string literal and an optional clobber list or one
-output/input operand pair:
+`asm` accepts a template string literal and an optional clobber list, one
+output/input operand pair, or two output operands plus one input:
 
 ```
-asm("nop")                                      // void
-asm("nop", "cc, memory")                        // void, clobber list
-asm("mov %1, %0", "=r", &out, "r", value)       // returns out's value
-asm("mov %1, %0", "=r", &out, "r", value, "cc")  // with clobbers
+asm("nop")                                                   // void
+asm("nop", "cc, memory")                                     // void, clobber list
+asm("mov %1, %0", "=r", &out, "r", value)                    // returns out's value
+asm("mov %1, %0", "=r", &out, "r", value, "cc")              // with clobbers
+asm("mov %2, %0; mov %2, %1", "=r", &a, "=r", &b, "r", value) // two outputs
+asm("mov %2, %0; mov %2, %1", "=r", &a, "=r", &b, "r", value, "cc")
 ```
 
 The 5- and 6-argument forms require argument 0 (template), argument 1 (output
 constraint), argument 3 (input constraint) and, for 6 arguments, argument 5
-(clobber list) to be string literals. The output constraint must start with
-`=` or `+`; argument 2 must be a non-void pointer `ptr<T>` and argument 4 must
-have type `T`. The generated sequence loads the initial output value, runs the
-GNU extended asm with `%0` as the output and `%1` as the input, stores the
-output back through the pointer, and yields the output value. Clobber strings
-are comma-separated names such as `"cc, memory"`. Constraints, clobbers,
-template syntax and target operand rules are the caller's responsibility and
-are not validated by Fennec.
+(clobber list) to be string literals. The 7- and 8-argument forms add a second
+output pair: arguments 3 and 4 are its constraint and pointer, arguments 5 and
+6 are the input constraint and value, and for 8 arguments argument 7 is the
+clobber list. Every output constraint must start with `=` or `+`; output
+pointers must be non-void `ptr<T>` values and the input must have type `T` (the
+two output pointers must share the same element type). The generated sequence
+loads the initial output value(s), runs GNU extended asm with `%0` as the first
+output (and, in the 7/8-argument form, `%1` as the second output and `%2` as the
+input), stores the output(s) back through the pointer(s), and yields the first
+output value. Clobber strings are comma-separated names such as
+`"cc, memory"`. Constraints, clobbers, template syntax and target operand rules
+are the caller's responsibility and are not validated by Fennec.
 
 ### 6.15 Safe references and borrow checking
 

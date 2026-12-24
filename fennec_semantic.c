@@ -1105,9 +1105,9 @@ static Type *check_call(Ctx *c, Expr *e) {
         return e->vtype;
     }
     if (!strcmp(name, "asm")) {
-        if (n != 1 && n != 2 && n != 5 && n != 6)
+        if (n != 1 && n != 2 && n != 5 && n != 6 && n != 7 && n != 8)
             fennec_error(e->line, 1, c->file,
-                         "asm() takes 1, 2, 5 or 6 arguments");
+                         "asm() takes 1, 2, 5, 6, 7 or 8 arguments");
         if (c->unsafe_depth == 0)
             fennec_error(e->line, 1, c->file,
                          "'asm' is a raw operation; put it in an 'unsafe' block");
@@ -1118,10 +1118,13 @@ static Type *check_call(Ctx *c, Expr *e) {
             fennec_error(e->line, 1, c->file,
                          "asm() expects a clobber or constraint string literal");
         if (n == 2) { e->vtype = type_void(); return e->vtype; }
-        if (e->u.call.args[3]->kind != EX_STRING)
+        int two_out = (n == 7 || n == 8);
+        int in_cons_idx = two_out ? 5 : 3;
+        int in_val_idx = two_out ? 6 : 4;
+        if (e->u.call.args[in_cons_idx]->kind != EX_STRING)
             fennec_error(e->line, 1, c->file,
                          "asm() expects an input constraint string literal");
-        if (n == 6 && e->u.call.args[5]->kind != EX_STRING)
+        if ((n == 6 || n == 8) && e->u.call.args[n - 1]->kind != EX_STRING)
             fennec_error(e->line, 1, c->file,
                          "asm() expects a clobber string literal");
         const char *oc = e->u.call.args[1]->u.sval;
@@ -1132,7 +1135,23 @@ static Type *check_call(Ctx *c, Expr *e) {
         if (!is_raw_ptr(pt) || !pt->elem || pt->elem->kind == TY_VOID)
             fennec_error(e->line, 1, c->file,
                          "asm() output operand must be a non-void raw pointer");
-        check_expr_expected(c, e->u.call.args[4], pt->elem);
+        if (two_out) {
+            if (e->u.call.args[3]->kind != EX_STRING)
+                fennec_error(e->line, 1, c->file,
+                             "asm() expects a second output constraint string literal");
+            const char *oc2 = e->u.call.args[3]->u.sval;
+            if (!oc2[0] || (oc2[0] != '=' && oc2[0] != '+'))
+                fennec_error(e->line, 1, c->file,
+                             "asm() output constraint must start with '=' or '+'");
+            Type *pt2 = check_expr(c, e->u.call.args[4]);
+            if (!is_raw_ptr(pt2) || !pt2->elem || pt2->elem->kind == TY_VOID)
+                fennec_error(e->line, 1, c->file,
+                             "asm() output operand must be a non-void raw pointer");
+            if (!type_equal(pt2->elem, pt->elem))
+                fennec_error(e->line, 1, c->file,
+                             "asm() output operands must have the same type");
+        }
+        check_expr_expected(c, e->u.call.args[in_val_idx], pt->elem);
         e->vtype = pt->elem;
         return e->vtype;
     }

@@ -162,11 +162,15 @@ On targets without native atomics the toolchain may emit calls into
 - `asm(template)` - volatile GNU asm, no operands;
 - `asm(template, clobbers)` - volatile asm with comma-separated clobbers;
 - `asm(template, out_constraint, out_ptr, in_constraint, in_value [, clobbers])`
-  - one output `%0` and one input `%1`.
+  - one output `%0` and one input `%1`;
+- `asm(template, out1_constraint, out1_ptr, out2_constraint, out2_ptr,
+  in_constraint, in_value [, clobbers])` - two outputs `%0`/`%1` and one input
+  `%2`; the two output pointers must have the same element type, the sequence
+  stores both results, and the expression yields the first output.
 
-The template, constraints and clobber list must be string literals; the output
-pointer must be non-void and the input must have the pointer's element type.
-Output constraints must start with `=` or `+`. The compiler does not parse or
+The template, constraints and clobber list must be string literals; output
+pointers must be non-void and the input must have the pointers' element type.
+Every output constraint must start with `=` or `+`. The compiler does not parse or
 validate target constraint letters, clobber names, template operand syntax or
 memory effects, and it does not add missing clobbers. Review every `asm` call
 against the target compiler manual (for example the GCC extended-asm operand
@@ -332,6 +336,25 @@ exceptions, timeout sequences, corrupted responses, arbitrary byte streams,
 partial frames, duplicate replay and invalid configs; Linux CI also runs this
 harness under ASan/UBSan. Its fixed-size state is reentrant only when a
 separate `Gateway` value is owned by one execution context at a time.
+
+`lib/modbus_ascii.fncx` is an allocation-free ASCII Modbus framing component:
+it validates `:` start and CR/LF end delimiters, even hex length, hex digits,
+minimum frame length and LRC before writing decoded bytes to the caller's
+output slice, returning explicit errors (`BadStart`, `BadEnd`, `OddLength`,
+`BadHex`, `BadLrc`, `BadLength`, `TooShort`, `NoSpace`). `tests/modbus_ascii/host.c`
+checks valid and malformed frames and `tests/modbus_ascii/fuzz.c` drives 100,000
+deterministic encode/decode/error cases, malformed frames and random input;
+Linux CI also runs that fuzz harness under ASan/UBSan. `lib/crc.fncx` provides
+allocation-free CRC-8/SMBUS, CRC-16/CCITT-FALSE and CRC-32/ISO-HDLC helpers,
+checked against standard vectors and split updates in `tests/crc/host.c`.
+
+`tests/runtime_safety/host.c` checks the runtime boundary for slices supplied
+by C through the ABI: negative lengths, null data with non-zero length, negative
+or reversed ranges, out-of-bounds indexing and out-of-bounds writes must be
+rejected before any access. The host installs a `fennec_set_panic_hook` with
+`setjmp`/`longjmp` to observe the expected fail-stop panics; this verifies the
+inserted runtime checks only and does not make arbitrary C consumers memory
+safe. Linux CI also compiles and runs this host with ASan/UBSan.
 
 `tests/ota_updater/` exercises the streaming FOTA upload state machine in
 `examples/ota_updater/updater.fncx`. The component accepts one byte at a time,
@@ -513,7 +536,8 @@ contract.
   Run the deterministic fuzz/tests (`tests/modbus`, `tests/ota`,
   `tests/framing`, `tests/modbus_stream`, `tests/isotp`,
   `tests/industrial_bridge`, `tests/modbus_gateway`, `tests/ota_updater`,
-  `tests/ota_installer`, `tests/minimal`, `tests/kernel`,
+  `tests/ota_installer`, `tests/modbus_ascii`, `tests/crc`,
+  `tests/runtime_safety`, `tests/minimal`, `tests/kernel`,
   `tests/kernel_negative`) and add tests for every new parser or boundary.
 7. For bare-metal builds, verify `-nostdlib` and the link map: unresolved
    symbols should be only intended `extern` functions, target support and
@@ -539,7 +563,7 @@ contract.
   platform C ABI (`__atomic_*`, extended asm, attributes, statement
   expressions, overflow builtins); there is no MSVC backend, formal proof or
   verified compiler.
-- `asm` currently supports one output and one input operand pair; constraints
+- `asm` currently supports at most two outputs and one input operand; constraints
   and clobber names are opaque strings not validated by Fennec. Atomic
   operations require target/compiler support, and the `riscv32` target is
   compiled with `-march=rv32i` (no A extension) by default.

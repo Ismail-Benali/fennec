@@ -155,9 +155,10 @@ fennec lib component.fncx -o build/component.a --kernel
 
 Atomic builtins, raw `asm`, `volatile`, `arena` scopes and function
 `section`/`interrupt` attributes are available in kernel libraries. The
-allocation-free components `lib/modbus.fncx`, `lib/ota.fncx`,
-`lib/framing.fncx`, `lib/modbus_stream.fncx` and
-`tests/kernel/atomics.fncx` are exercised by the kernel tests in
+allocation-free components `lib/modbus.fncx`, `lib/modbus_ascii.fncx`,
+`lib/ota.fncx`, `lib/framing.fncx`, `lib/modbus_stream.fncx`,
+`lib/crc.fncx` and `tests/kernel/atomics.fncx` are exercised by the kernel
+tests in
 `tests/run.ps1` and `tests/kernel_negative/`.
 
 ## Safety and audit
@@ -464,6 +465,25 @@ random byte streams, partial frames, duplicate replay and invalid
 configurations. Both the gateway and the fuzz harness are built and checked as
 `modbus_gateway` and `modbus_gateway_fuzz` by `tests/run.ps1`; Linux CI also
 rebuilds the generated C and runs the fuzz harness under ASan/UBSan.
+
+## Modbus ASCII and CRC helpers
+
+`lib/modbus_ascii.fncx` is a kernel-profile ASCII Modbus framing component for
+serial links that carry `:`-delimited hex frames with CR/LF and an LRC byte. It
+provides `modbus_ascii_lrc`, `modbus_ascii_hex_val`/`modbus_ascii_hex_digit`,
+`modbus_ascii_encode` and `modbus_ascii_decode`. The decoder validates the
+start/end delimiters, even hex length, hex digits, minimum frame length, LRC and
+output capacity, returning `BadStart`, `BadEnd`, `OddLength`, `BadHex`, `BadLrc`,
+`BadLength`, `TooShort` or `NoSpace`. `tests/modbus_ascii/host.c` checks valid
+and malformed frames, and `tests/modbus_ascii/fuzz.c` runs 100,000 deterministic
+encode/decode/error cases plus malformed and random inputs; both are wired into
+`tests/run.ps1` and the fuzz harness also runs under ASan/UBSan in Linux CI.
+
+`lib/crc.fncx` is an allocation-free CRC module with CRC-8/SMBUS, CRC-16/CCITT-
+FALSE and CRC-32/ISO-HDLC helpers (`crc8`, `crc16_ccitt`, `crc32` and their
+`*_update`/`*_byte` forms). `tests/crc/host.c` checks the standard `123456789`
+vectors, incremental updates over split slices and empty input; it is built as
+`kernel_crc` in `tests/run.ps1`.
 
 ## Industrial case: streaming OTA/FOTA upload
 
@@ -1191,7 +1211,8 @@ emits C from the already-checked AST.
 | `tools/` | Dependency-free developer CLI (`lint`, `stats`, `ffi-gate`) with Python unit tests |
 | `editors/vscode/` | VS Code syntax highlighting, language configuration and snippets |
 | `selfhost/lexer.fnc` | Fennec-written lexer (start of the self-hosted compiler) |
-| `lib/` | Fennec standard-library modules (`str.fnc`, `map.fnc`, `vec.fnc`, `string.fnc`, `path.fnc`, `io.fnc`, `ring.fnc`, `hex.fncx`, ...) and the reference `modbus.fncx` / `ota.fncx` / `framing.fncx` / `modbus_stream.fncx` / `isotp.fncx` components |
+| `selfhost/parser.fnc` | Fennec-written recursive-descent parser reporting token/statement counters and first error line |
+| `lib/` | Fennec standard-library modules (`str.fnc`, `map.fnc`, `vec.fnc`, `string.fnc`, `path.fnc`, `io.fnc`, `ring.fnc`, `hex.fncx`, `crc.fncx`, ...) and the reference `modbus.fncx` / `modbus_ascii.fncx` / `ota.fncx` / `framing.fncx` / `modbus_stream.fncx` / `isotp.fncx` components |
 | `examples/industrial_bridge/` | Kernel-profile SLIP/RTU <-> Modbus TCP gateway component |
 | `examples/modbus_gateway/` | Kernel-profile single-slave RS-485 Modbus RTU <-> Modbus TCP gateway state machine |
 | `examples/ota_updater/` | Kernel-profile streaming FOTA upload with incremental CRC-32, framing integration, policy checks, A/B staging and central boot decision helper |
@@ -1201,6 +1222,9 @@ emits C from the already-checked AST.
 | `tests/lib/` | Static-library component + C host link test |
 | `tests/minimal/` | Allocation-free freestanding library checks and C hosts |
 | `tests/modbus/` | Deterministic Modbus RTU/TCP fuzz harness |
+| `tests/modbus_ascii/` | ASCII Modbus C host and deterministic fuzz harness |
+| `tests/crc/` | CRC-8/16/32 C host vector and incremental-update checks |
+| `tests/runtime_safety/` | Malformed C-supplied slice runtime-check host using a panic hook |
 | `tests/ota/` | Deterministic OTA/config TLV fuzz harness |
 | `tests/framing/` | COBS/SLIP fuzz harness and C host |
 | `tests/modbus_stream/` | Modbus TCP stream reassembly fuzz harness and C host |
@@ -1211,7 +1235,7 @@ emits C from the already-checked AST.
 | `tests/ota_installer/` | Integrated dual-bank flash, boot-selection, rollback and NOR power-loss journal simulations for OTA |
 | `tests/ota_isotp/` | End-to-end OTA over ISO-TP host combining classic CAN/COBS and CAN FD/SLIP links with flow control, framing, policy and A/B staging |
 | `tests/targets/` | Bare-metal cross-compile + QEMU test program |
-| `tests/kernel/` | Kernel-profile library + C host tests (Modbus, OTA, framing, ISO-TP, atomics) |
+| `tests/kernel/` | Kernel-profile library + C host tests (Modbus, Modbus ASCII, OTA, framing, ISO-TP, CRC, atomics) |
 | `tests/kernel_negative/` | Features rejected by `fennec lib --kernel` |
 | `tests/negative/` | Programs that must be rejected (or abort at run time) |
 
@@ -1276,6 +1300,12 @@ Fennec is an early but usable language. Implemented and tested:
   builds a freestanding ELF with target startup, UART console and QEMU exit
 - reference Modbus RTU/TCP component `lib/modbus.fncx`: allocation-free parse,
   build and RTU<->TCP conversion, fuzzed deterministically through its C API
+- Modbus ASCII framing component `lib/modbus_ascii.fncx` with strict hex/LRC
+  validation, C host and deterministic fuzz coverage
+- allocation-free CRC helper module `lib/crc.fncx` (CRC-8/SMBUS,
+  CRC-16/CCITT-FALSE and CRC-32/ISO-HDLC) with known-vector host tests
+- two-output `asm` forms (7 arguments without clobbers, 8 with clobbers) in
+  addition to the no-operand, clobbers-only and one-output forms
 - reference OTA/config TLV component `lib/ota.fncx`: allocation-free manifest
   and TLV parse/validate/find/build with CRC-32, plus a deterministic fuzzer
 - reference COBS/SLIP framing component `lib/framing.fncx` and Modbus TCP
@@ -1301,6 +1331,10 @@ Fennec is an early but usable language. Implemented and tested:
 - end-to-end OTA over ISO-TP integration host (`tests/ota_isotp/`) linking
   classic-CAN/COBS and CAN FD/SLIP transport, flow control, framing, policy
   validation and A/B staging in one C translation unit
+- Fennec-written recursive-descent parser (`selfhost/parser.fnc`) covering
+  Core 1.0 declarations, statements, types and expressions with error-line
+  reporting; malformed C-supplied slices are exercised at the runtime boundary
+  in `tests/runtime_safety/`
 - diagnostics include a source excerpt and caret in addition to
   `file:line:col: error: message`
 - a unified driver: `fennec run`, `fennec check`, `fennec test`, `fennec build`,
@@ -1308,24 +1342,26 @@ Fennec is an early but usable language. Implemented and tested:
 
 Test suites: `tests/run.ps1` (golden outputs, the static-library link test,
 deterministic fuzz tests, bare-metal QEMU targets when the cross tools are
-installed, 5 minimal freestanding library tests, 6 kernel-profile library tests
-and the industrial bridge, Modbus gateway, OTA updater, ISO-TP, OTA installer
-and OTA-over-ISO-TP tests) and `tests/negative.ps1` (rejected programs,
-run-time checks, kernel-profile rejections and the diagnostic excerpt check),
-or `fennec test`. Current baseline: 86 positive checks, 95 negative checks and
-5 Python tool tests passing. CI also builds and tests with Clang on Linux.
+installed, 5 minimal freestanding library tests, 8 kernel-profile library tests
+and the industrial bridge, Modbus gateway, Modbus ASCII, OTA updater, ISO-TP,
+OTA installer and OTA-over-ISO-TP tests) and `tests/negative.ps1` (rejected
+programs, run-time checks, kernel-profile rejections and the diagnostic excerpt
+check), or `fennec test`. Current baseline: 93 positive checks, 97 negative
+checks and 5 Python tool tests passing. CI also builds and tests with Clang on
+Linux.
 
 Still planned:
 
 - richer patterns (struct/array destructuring, nested patterns)
 - a richer standard library (`String`, dynamic arrays and collections beyond
   the current fixed `Buffer`/`Map`/`I64Vec`/`String` modules)
-- additional `asm` operand shapes (the current form supports one output and
-  one input) and target-specific constraint validation
-- a self-hosted compiler: the Fennec-written lexer lives in
-  `selfhost/lexer.fnc` (tokens with positions, comments, literals, operators);
-  next come parser, semantic pass and code generator, then bootstrap with the
-  C compiler and a fixed-point self-build check
+- target-specific `asm` constraint validation and further operand shapes (the
+  current forms support up to two outputs and one input)
+- a self-hosted compiler: `selfhost/lexer.fnc` (tokens with positions,
+  comments, literals, operators) and `selfhost/parser.fnc` (recursive-descent
+  parser with error-line reporting) are in place; next come the semantic pass
+  and code generator, then bootstrap with the C compiler and a fixed-point
+  self-build check
 
 The language is frozen as "Core Fennec 1.0" (see `fennec_spec.md`) so the
 self-hosted compiler has a fixed target instead of a moving one.

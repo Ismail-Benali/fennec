@@ -1,0 +1,80 @@
+func crc8_byte(u8 crc, u8 byte) -> u8 |>
+    let c: i32 = crc as i32
+    c = c ^ (byte as i32)
+    let bit: i32 = 0
+    while bit < 8 |>
+        if (c & 128) != 0 |>
+            c = ((c << 1) ^ 7) & 255
+        <| else |>
+            c = (c << 1) & 255
+        <|
+        bit = bit + 1
+    <|
+    return c as u8
+<|
+
+func crc8_update(u8 crc, slice<u8> data) -> u8 |>
+    let c: u8 = crc
+    for b in data |>
+        c = crc8_byte(c, b)
+    <|
+    return c
+<|
+
+func crc8(slice<u8> data) -> u8 |>
+    return crc8_update(0 as u8, data)
+<|
+
+func crc16_ccitt_byte(u16 crc, u8 byte) -> u16 |>
+    let c: i32 = crc as i32
+    c = c ^ ((byte as i32) << 8)
+    let bit: i32 = 0
+    while bit < 8 |>
+        if (c & 32768) != 0 |>
+            c = ((c << 1) ^ 4129) & 65535
+        <| else |>
+            c = (c << 1) & 65535
+        <|
+        bit = bit + 1
+    <|
+    return c as u16
+<|
+
+func crc16_ccitt_update(u16 crc, slice<u8> data) -> u16 |>
+    let c: u16 = crc
+    for b in data |>
+        c = crc16_ccitt_byte(c, b)
+    <|
+    return c
+<|
+
+func crc16_ccitt(slice<u8> data) -> u16 |>
+    return crc16_ccitt_update(65535 as u16, data)
+<|
+
+func crc32_byte(u32 crc, u8 byte) -> u32 |>
+    let c: u32 = crc ^ (4294967295 as u32)
+    c = c ^ (byte as u32)
+    let bit: i32 = 0
+    while bit < 8 |>
+        if (c & (1 as u32)) != (0 as u32) |>
+            c = (c >> 1) ^ (3988292384 as u32)
+        <| else |>
+            c = c >> 1
+        <|
+        bit = bit + 1
+    <|
+    return c ^ (4294967295 as u32)
+<|
+
+func crc32_update(u32 crc, slice<u8> data) -> u32 |>
+    let c: u32 = crc
+    for b in data |>
+        c = crc32_byte(c, b)
+    <|
+    return c
+<|
+
+func crc32(slice<u8> data) -> u32 |>
+    return crc32_update(0 as u32, data)
+<|

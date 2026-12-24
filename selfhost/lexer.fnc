@@ -170,14 +170,14 @@ func lex_next(ptr<Lexer> lx) -> Token |>
     let n2: u8 = lex_at(lx, 1)
     if c == 46 && n1 == 46 |>
         lex_advance(lx)
-        if n2 == 46 |>
+        if n2 == 46 || n2 == 61 |>
             lex_advance(lx)
         <|
     <| else if (c == 61 || c == 33 || c == 60 || c == 62 || c == 45 || c == 38 || c == 124) && n1 == 61 |>
         lex_advance(lx)
     <| else if (c == 60 && (n1 == 60 || n1 == 124)) || (c == 62 && n1 == 62) ||
-                (c == 45 && n1 == 62) || (c == 124 && n1 == 62) || (c == 124 && n1 == 124) ||
-                (c == 38 && n1 == 38) |>
+                (c == 45 && n1 == 62) || (c == 61 && n1 == 62) || (c == 124 && n1 == 62) ||
+                (c == 124 && n1 == 124) || (c == 38 && n1 == 38) |>
         lex_advance(lx)
     <|
     return lex_make(TokKind.TkPunct, line, col, start, lx.pos - start)

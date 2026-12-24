@@ -1,0 +1,1 @@
+modbus_ascii fuzz ok encoded=99800 rejected=200 roundtrips=99800 malformed=99800 malformed_ok=13575 malformed_err=86225 random_ok=2 random_err=99998

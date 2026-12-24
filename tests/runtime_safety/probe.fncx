@@ -1,0 +1,26 @@
+func probe_first(slice<u8> s) -> i32 |>
+    if len(s) == 0 |> return -1 <|
+    return s[0] as i32
+<|
+
+func probe_at(slice<u8> s, i32 i) -> i32 |>
+    return s[i] as i32
+<|
+
+func probe_range_len(slice<u8> s, i32 lo, i32 hi) -> i32 |>
+    let sub: slice<u8> = s[lo..hi]
+    return len(sub)
+<|
+
+func probe_sum(slice<u8> s) -> i64 |>
+    let total: i64 = 0
+    for i in 0..len(s) |>
+        total = total + (s[i] as i64)
+    <|
+    return total
+<|
+
+func probe_write(slice<u8> out, i32 i, u8 v) -> i32 |>
+    out[i] = v
+    return 0
+<|

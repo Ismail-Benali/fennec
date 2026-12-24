@@ -179,6 +179,22 @@ static char *gen_builtin(CG *g, Expr *e, int *handled) {
         if (n == 2)
             return fmt("__asm__ __volatile__(%s ::: %s)",
                        gen_expr(g, a[0]), gen_asm_clobbers(a[1]));
+        if (n == 7 || n == 8) {
+            char *clob2 = (n == 8) ? gen_asm_clobbers(a[7]) : xstrdup("");
+            return fmt("__extension__ ({ __auto_type __fennec_asm_p = (%s); "
+                       "__typeof__(*__fennec_asm_p) __fennec_asm_o = *__fennec_asm_p; "
+                       "__auto_type __fennec_asm_p2 = (%s); "
+                       "__typeof__(*__fennec_asm_p2) __fennec_asm_o2 = *__fennec_asm_p2; "
+                       "__typeof__(*__fennec_asm_p) __fennec_asm_i = (%s); "
+                       "__asm__ __volatile__(%s : %s(__fennec_asm_o), %s(__fennec_asm_o2) : "
+                       "%s(__fennec_asm_i)%s); "
+                       "*__fennec_asm_p = __fennec_asm_o; "
+                       "*__fennec_asm_p2 = __fennec_asm_o2; __fennec_asm_o; })",
+                       gen_expr(g, a[2]), gen_expr(g, a[4]), gen_expr(g, a[6]),
+                       gen_expr(g, a[0]), gen_expr(g, a[1]), gen_expr(g, a[3]),
+                       gen_expr(g, a[5]),
+                       clob2[0] ? fmt(" : %s", clob2) : "");
+        }
         char *clob = (n == 6) ? gen_asm_clobbers(a[5]) : xstrdup("");
         return fmt("__extension__ ({ __auto_type __fennec_asm_p = (%s); "
                    "__typeof__(*__fennec_asm_p) __fennec_asm_o = *__fennec_asm_p; "

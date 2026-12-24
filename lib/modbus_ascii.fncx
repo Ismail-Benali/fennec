@@ -1,0 +1,85 @@
+enum ModbusAsciiError |>
+    BadStart
+    BadEnd
+    OddLength
+    BadHex
+    BadLrc
+    BadLength
+    NoSpace
+    TooShort
+<|
+
+func modbus_ascii_lrc(slice<u8> data) -> u8 |>
+    let sum: i32 = 0
+    for b in data |>
+        sum = sum + (b as i32)
+    <|
+    return ((256 - (sum & 255)) & 255) as u8
+<|
+
+func modbus_ascii_hex_val(u8 c) -> i32 |>
+    if c >= 48 && c <= 57 |> return (c as i32) - 48 <|
+    if c >= 65 && c <= 70 |> return (c as i32) - 55 <|
+    if c >= 97 && c <= 102 |> return (c as i32) - 87 <|
+    return -1
+<|
+
+func modbus_ascii_hex_digit(i32 v) -> u8 |>
+    if v < 10 |> return (48 + v) as u8 <|
+    return (55 + v) as u8
+<|
+
+func modbus_ascii_encode(slice<u8> pdu, slice<u8> out) -> Result<i32, ModbusAsciiError> |>
+    let n: i32 = len(pdu)
+    if n < 1 || n > 255 |> return Err(ModbusAsciiError.BadLength) <|
+    let need: i32 = n * 2 + 5
+    if len(out) < need |> return Err(ModbusAsciiError.NoSpace) <|
+    out[0] = 58
+    let i: i32 = 0
+    while i < n |>
+        let b: i32 = pdu[i] as i32
+        out[1 + i * 2] = modbus_ascii_hex_digit((b >> 4) & 15)
+        out[2 + i * 2] = modbus_ascii_hex_digit(b & 15)
+        i = i + 1
+    <|
+    let lrc: i32 = modbus_ascii_lrc(pdu) as i32
+    out[1 + n * 2] = modbus_ascii_hex_digit((lrc >> 4) & 15)
+    out[2 + n * 2] = modbus_ascii_hex_digit(lrc & 15)
+    out[3 + n * 2] = 13
+    out[4 + n * 2] = 10
+    return Ok(need)
+<|
+
+func modbus_ascii_decode(slice<u8> ascii, slice<u8> out) -> Result<i32, ModbusAsciiError> |>
+    let n: i32 = len(ascii)
+    if n < 1 || ascii[0] != 58 |> return Err(ModbusAsciiError.BadStart) <|
+    if n < 2 || ascii[n - 2] != 13 || ascii[n - 1] != 10 |> return Err(ModbusAsciiError.BadEnd) <|
+    let body: i32 = n - 3
+    if body < 4 |> return Err(ModbusAsciiError.TooShort) <|
+    if (body & 1) != 0 |> return Err(ModbusAsciiError.OddLength) <|
+    let total: i32 = body / 2
+    let dlen: i32 = total - 1
+    if dlen > 255 |> return Err(ModbusAsciiError.BadLength) <|
+    let sum: i32 = 0
+    let i: i32 = 0
+    while i < total |>
+        let hi: i32 = modbus_ascii_hex_val(ascii[1 + i * 2])
+        let lo: i32 = modbus_ascii_hex_val(ascii[2 + i * 2])
+        if hi < 0 || lo < 0 |> return Err(ModbusAsciiError.BadHex) <|
+        let v: i32 = (hi << 4) | lo
+        if i < dlen |> sum = sum + v <|
+        i = i + 1
+    <|
+    let got_lrc: i32 = modbus_ascii_hex_val(ascii[1 + dlen * 2]) * 16 + modbus_ascii_hex_val(ascii[2 + dlen * 2])
+    let want_lrc: i32 = (256 - (sum & 255)) & 255
+    if got_lrc != want_lrc |> return Err(ModbusAsciiError.BadLrc) <|
+    if len(out) < dlen |> return Err(ModbusAsciiError.NoSpace) <|
+    i = 0
+    while i < dlen |>
+        let hi: i32 = modbus_ascii_hex_val(ascii[1 + i * 2])
+        let lo: i32 = modbus_ascii_hex_val(ascii[2 + i * 2])
+        out[i] = ((hi << 4) | lo) as u8
+        i = i + 1
+    <|
+    return Ok(dlen)
+<|

@@ -1,0 +1,13 @@
+valid first=1 at=2 range=2 sum=6
+write=0 9
+empty first=-1 range=0
+neg_len: invalid slice
+null_len: invalid slice
+range_lo: bad slice
+range_hi: bad slice
+range_order: bad slice
+index: index out of bounds
+write_len: invalid slice
+write_null: invalid slice
+write_index: index out of bounds
+panics=9 fail=0

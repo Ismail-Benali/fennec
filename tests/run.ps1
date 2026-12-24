@@ -383,7 +383,11 @@ $kernelCases = @(
     @{ name = "kernel_isotp"; stem = "isotp"; src = (Join-Path $proj "lib/isotp.fncx");
        host = (Join-Path $root "isotp/host.c"); expected = (Join-Path $root "isotp/host.expected") },
     @{ name = "kernel_sha256"; stem = "sha256"; src = (Join-Path $proj "lib/sha256.fncx");
-       host = (Join-Path $root "sha256/host.c"); expected = (Join-Path $root "sha256/host.expected") }
+       host = (Join-Path $root "sha256/host.c"); expected = (Join-Path $root "sha256/host.expected") },
+    @{ name = "kernel_modbus_ascii"; stem = "modbus_ascii"; src = (Join-Path $proj "lib/modbus_ascii.fncx");
+       host = (Join-Path $root "modbus_ascii/host.c"); expected = (Join-Path $root "modbus_ascii/host.expected") },
+    @{ name = "kernel_crc"; stem = "crc"; src = (Join-Path $proj "lib/crc.fncx");
+       host = (Join-Path $root "crc/host.c"); expected = (Join-Path $root "crc/host.expected") }
 )
 foreach ($kc in $kernelCases) {
     $lib = Join-Path $kdir ($kc.stem + ".a")
@@ -908,6 +912,83 @@ if ($ffiOk -and $ffiStrict -ne 0) {
 } else {
     Write-Host "FAIL ffi_report (summary or --strict exit code)"
     $fail++
+}
+
+# Modbus ASCII: hex framing with LRC, C host and deterministic fuzz harness.
+$madir = Join-Path $build "modbus_ascii"
+New-Item -ItemType Directory -Path $madir -Force | Out-Null
+$masrc = Join-Path $proj "lib/modbus_ascii.fncx"
+$malib = Join-Path $madir "modbus_ascii.a"
+$out = & $fennec lib $masrc -o $malib --kernel 2>&1
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "FAIL modbus_ascii (fennec lib): $out"
+    $fail++
+} else {
+    $maexe = Join-Path $madir "host$exeExt"
+    $cc = & $hostcc -std=c11 -O2 -Wall -Wextra -I $madir (Join-Path $root "modbus_ascii/host.c") $malib -o $maexe -lm 2>&1
+    if ($LASTEXITCODE -ne 0 -or $cc) {
+        Write-Host "FAIL modbus_ascii (host compile): $cc"
+        $fail++
+    } else {
+        $actual = Normalize (& $maexe 2>&1 | Out-String)
+        $expected = Normalize (Get-Content -LiteralPath (Join-Path $root "modbus_ascii/host.expected") -Raw)
+        if ($actual -ne $expected) {
+            Write-Host "FAIL modbus_ascii (output mismatch)"
+            Write-Host "  expected: '$expected'"
+            Write-Host "  actual:   '$actual'"
+            $fail++
+        } else {
+            Write-Host "ok   modbus_ascii"
+            $pass++
+        }
+    }
+    $mafexe = Join-Path $madir "fuzz$exeExt"
+    $cc = & $hostcc -std=c11 -O2 -Wall -Wextra -I $madir (Join-Path $root "modbus_ascii/fuzz.c") $malib -o $mafexe -lm 2>&1
+    if ($LASTEXITCODE -ne 0 -or $cc) {
+        Write-Host "FAIL modbus_ascii_fuzz (compile): $cc"
+        $fail++
+    } else {
+        $actual = Normalize (& $mafexe 2>&1 | Out-String)
+        $expected = Normalize (Get-Content -LiteralPath (Join-Path $root "modbus_ascii/fuzz.expected") -Raw)
+        if ($actual -ne $expected) {
+            Write-Host "FAIL modbus_ascii_fuzz (output mismatch)"
+            Write-Host "  expected: '$expected'"
+            Write-Host "  actual:   '$actual'"
+            $fail++
+        } else {
+            Write-Host "ok   modbus_ascii_fuzz"
+            $pass++
+        }
+    }
+}
+# Runtime/FFI safety: malformed C-supplied slices must fail through the panic
+# hook or be handled, never read or write outside the supplied bounds.
+$rsdir = Join-Path $build "runtime_safety"
+New-Item -ItemType Directory -Path $rsdir -Force | Out-Null
+$rslib = Join-Path $rsdir "probe.a"
+$out = & $fennec lib (Join-Path $root "runtime_safety/probe.fncx") -o $rslib 2>&1
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "FAIL runtime_safety (fennec lib): $out"
+    $fail++
+} else {
+    $rsexe = Join-Path $rsdir "host$exeExt"
+    $cc = & $hostcc -std=c11 -O2 -Wall -Wextra -I $rsdir (Join-Path $root "runtime_safety/host.c") $rslib -o $rsexe -lm 2>&1
+    if ($LASTEXITCODE -ne 0 -or $cc) {
+        Write-Host "FAIL runtime_safety (host compile): $cc"
+        $fail++
+    } else {
+        $actual = Normalize (& $rsexe 2>&1 | Out-String)
+        $expected = Normalize (Get-Content -LiteralPath (Join-Path $root "runtime_safety/host.expected") -Raw)
+        if ($actual -ne $expected) {
+            Write-Host "FAIL runtime_safety (output mismatch)"
+            Write-Host "  expected: '$expected'"
+            Write-Host "  actual:   '$actual'"
+            $fail++
+        } else {
+            Write-Host "ok   runtime_safety"
+            $pass++
+        }
+    }
 }
 
 Write-Host ""

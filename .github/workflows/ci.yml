@@ -162,6 +162,34 @@ jobs:
           tr -d '\r' < tests/ota_isotp/host.expected > tests/build/sanitize_ota_isotp/expected.txt
           tr -d '\r' < tests/build/sanitize_ota_isotp/actual.raw > tests/build/sanitize_ota_isotp/actual.txt
           diff -u tests/build/sanitize_ota_isotp/expected.txt tests/build/sanitize_ota_isotp/actual.txt
+      - name: Modbus ASCII fuzz with ASan and UBSan
+        run: |
+          set -e
+          mkdir -p tests/build/sanitize_modbus_ascii
+          ./fennec lib lib/modbus_ascii.fncx -o tests/build/sanitize_modbus_ascii/modbus_ascii.a --kernel
+          gcc -std=c11 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer \
+            -I tests/build/sanitize_modbus_ascii \
+            tests/build/sanitize_modbus_ascii/modbus_ascii.c tests/modbus_ascii/fuzz.c \
+            -o tests/build/sanitize_modbus_ascii/fuzz -lm
+          ASAN_OPTIONS=detect_leaks=0 UBSAN_OPTIONS=halt_on_error=1 \
+            tests/build/sanitize_modbus_ascii/fuzz > tests/build/sanitize_modbus_ascii/actual.raw
+          tr -d '\r' < tests/modbus_ascii/fuzz.expected > tests/build/sanitize_modbus_ascii/expected.txt
+          tr -d '\r' < tests/build/sanitize_modbus_ascii/actual.raw > tests/build/sanitize_modbus_ascii/actual.txt
+          diff -u tests/build/sanitize_modbus_ascii/expected.txt tests/build/sanitize_modbus_ascii/actual.txt
+      - name: Runtime safety host with ASan and UBSan
+        run: |
+          set -e
+          mkdir -p tests/build/sanitize_runtime_safety
+          ./fennec lib tests/runtime_safety/probe.fncx -o tests/build/sanitize_runtime_safety/probe.a
+          gcc -std=c11 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer \
+            -I tests/build/sanitize_runtime_safety \
+            tests/build/sanitize_runtime_safety/probe.c tests/runtime_safety/host.c \
+            -o tests/build/sanitize_runtime_safety/host -lm
+          ASAN_OPTIONS=detect_leaks=0 UBSAN_OPTIONS=halt_on_error=1 \
+            tests/build/sanitize_runtime_safety/host > tests/build/sanitize_runtime_safety/actual.raw
+          tr -d '\r' < tests/runtime_safety/host.expected > tests/build/sanitize_runtime_safety/expected.txt
+          tr -d '\r' < tests/build/sanitize_runtime_safety/actual.raw > tests/build/sanitize_runtime_safety/actual.txt
+          diff -u tests/build/sanitize_runtime_safety/expected.txt tests/build/sanitize_runtime_safety/actual.txt
 
   linux-clang:
     runs-on: ubuntu-latest

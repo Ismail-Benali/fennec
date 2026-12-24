@@ -1,0 +1,2 @@
+good err=0 line=0 fn=3 ex=1 st=1 en=1 gl=2 im=1 stmt=11 expr=26
+bad err=1 line=1 fn=1 ex=0 st=0 en=0 gl=0 im=0 stmt=1 expr=3
