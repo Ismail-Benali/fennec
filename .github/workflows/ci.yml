@@ -82,8 +82,8 @@ jobs:
       - name: External Cortex-M3 project via Makefile
         run: |
           set -e
-          make -C examples/cortex_m_app FENNEC=../../fennec clean all
-          make -C examples/cortex_m_app FENNEC=../../fennec run > tests/build/cortex_m_make.raw
+          make -s --no-print-directory -C examples/cortex_m_app FENNEC=../../fennec clean all
+          make -s --no-print-directory -C examples/cortex_m_app FENNEC=../../fennec run > tests/build/cortex_m_make.raw
           tr -d '\r' < examples/cortex_m_app/expected.txt > tests/build/cortex_m_make.expected
           tr -d '\r' < tests/build/cortex_m_make.raw > tests/build/cortex_m_make.actual
           diff -u tests/build/cortex_m_make.expected tests/build/cortex_m_make.actual
