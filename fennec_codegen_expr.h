@@ -164,12 +164,19 @@ static char *gen_builtin(CG *g, Expr *e, int *handled) {
     if (!strcmp(name, "atomic_xor"))
         return fmt("__atomic_fetch_xor(%s, %s, __ATOMIC_SEQ_CST)",
                    gen_expr(g, a[0]), gen_expr(g, a[1]));
-    if (!strcmp(name, "atomic_cas"))
-        return fmt("__extension__ ({ __auto_type __fennec_cas_p = (%s); "
-                   "__typeof__(*__fennec_cas_p) __fennec_cas_e = (%s); "
-                   "__atomic_compare_exchange_n(__fennec_cas_p, &__fennec_cas_e, (%s), 0, "
-                   "__ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST); __fennec_cas_e; })",
-                   gen_expr(g, a[0]), gen_expr(g, a[1]), gen_expr(g, a[2]));
+    if (!strcmp(name, "atomic_cas")) {
+        int id = g->label++;
+        char *pn = fmt("__fennec_cas_p_%d", id);
+        char *en = fmt("__fennec_cas_e_%d", id);
+        char *p = gen_expr(g, a[0]);
+        char *exp = gen_expr(g, a[1]);
+        char *want = gen_expr(g, a[2]);
+        return fmt("__extension__ ({ __auto_type %s = (%s); "
+                   "__typeof__(*%s) %s = (%s); "
+                   "__atomic_compare_exchange_n(%s, &%s, (%s), 0, "
+                   "__ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST); %s; })",
+                   pn, p, pn, en, exp, pn, en, want, en);
+    }
     if (!strcmp(name, "atomic_fence"))
         return xstrdup("__atomic_thread_fence(__ATOMIC_SEQ_CST)");
     if (!strcmp(name, "asm")) {
@@ -180,30 +187,55 @@ static char *gen_builtin(CG *g, Expr *e, int *handled) {
             return fmt("__asm__ __volatile__(%s ::: %s)",
                        gen_expr(g, a[0]), gen_asm_clobbers(a[1]));
         if (n == 7 || n == 8) {
+            int id = g->label++;
+            char *pn = fmt("__fennec_asm_p_%d", id);
+            char *on = fmt("__fennec_asm_o_%d", id);
+            char *p2n = fmt("__fennec_asm_p2_%d", id);
+            char *o2n = fmt("__fennec_asm_o2_%d", id);
+            char *in = fmt("__fennec_asm_i_%d", id);
             char *clob2 = (n == 8) ? gen_asm_clobbers(a[7]) : xstrdup("");
-            return fmt("__extension__ ({ __auto_type __fennec_asm_p = (%s); "
-                       "__typeof__(*__fennec_asm_p) __fennec_asm_o = *__fennec_asm_p; "
-                       "__auto_type __fennec_asm_p2 = (%s); "
-                       "__typeof__(*__fennec_asm_p2) __fennec_asm_o2 = *__fennec_asm_p2; "
-                       "__typeof__(*__fennec_asm_p) __fennec_asm_i = (%s); "
-                       "__asm__ __volatile__(%s : %s(__fennec_asm_o), %s(__fennec_asm_o2) : "
-                       "%s(__fennec_asm_i)%s); "
-                       "*__fennec_asm_p = __fennec_asm_o; "
-                       "*__fennec_asm_p2 = __fennec_asm_o2; __fennec_asm_o; })",
-                       gen_expr(g, a[2]), gen_expr(g, a[4]), gen_expr(g, a[6]),
-                       gen_expr(g, a[0]), gen_expr(g, a[1]), gen_expr(g, a[3]),
-                       gen_expr(g, a[5]),
-                       clob2[0] ? fmt(" : %s", clob2) : "");
+            char *p = gen_expr(g, a[2]);
+            char *p2 = gen_expr(g, a[4]);
+            char *iv = gen_expr(g, a[6]);
+            char *tpl = gen_expr(g, a[0]);
+            char *out1 = gen_expr(g, a[1]);
+            char *out2 = gen_expr(g, a[3]);
+            char *in1 = gen_expr(g, a[5]);
+            return fmt("__extension__ ({ __auto_type %s = (%s); "
+                       "__typeof__(*%s) %s = *%s; "
+                       "__auto_type %s = (%s); "
+                       "__typeof__(*%s) %s = *%s; "
+                       "__typeof__(*%s) %s = (%s); "
+                       "__asm__ __volatile__(%s : %s(%s), %s(%s) : "
+                       "%s(%s)%s); "
+                       "*%s = %s; "
+                       "*%s = %s; %s; })",
+                       pn, p, pn, on, pn,
+                       p2n, p2, p2n, o2n, p2n,
+                       pn, in, iv,
+                       tpl, out1, on, out2, o2n, in1, in,
+                       clob2[0] ? fmt(" : %s", clob2) : "",
+                       pn, on, p2n, o2n, on);
         }
+        int id = g->label++;
+        char *pn = fmt("__fennec_asm_p_%d", id);
+        char *on = fmt("__fennec_asm_o_%d", id);
+        char *in = fmt("__fennec_asm_i_%d", id);
         char *clob = (n == 6) ? gen_asm_clobbers(a[5]) : xstrdup("");
-        return fmt("__extension__ ({ __auto_type __fennec_asm_p = (%s); "
-                   "__typeof__(*__fennec_asm_p) __fennec_asm_o = *__fennec_asm_p; "
-                   "__typeof__(*__fennec_asm_p) __fennec_asm_i = (%s); "
-                   "__asm__ __volatile__(%s : %s(__fennec_asm_o) : %s(__fennec_asm_i)%s); "
-                   "*__fennec_asm_p = __fennec_asm_o; __fennec_asm_o; })",
-                   gen_expr(g, a[2]), gen_expr(g, a[4]), gen_expr(g, a[0]),
-                   gen_expr(g, a[1]), gen_expr(g, a[3]),
-                   clob[0] ? fmt(" : %s", clob) : "");
+        char *p = gen_expr(g, a[2]);
+        char *iv = gen_expr(g, a[4]);
+        char *tpl = gen_expr(g, a[0]);
+        char *out1 = gen_expr(g, a[1]);
+        char *in1 = gen_expr(g, a[3]);
+        return fmt("__extension__ ({ __auto_type %s = (%s); "
+                   "__typeof__(*%s) %s = *%s; "
+                   "__typeof__(*%s) %s = (%s); "
+                   "__asm__ __volatile__(%s : %s(%s) : %s(%s)%s); "
+                   "*%s = %s; %s; })",
+                   pn, p, pn, on, pn, pn, in, iv,
+                   tpl, out1, on, in1, in,
+                   clob[0] ? fmt(" : %s", clob) : "",
+                   pn, on, on);
     }
     if (!strcmp(name, "read_bytes")) { g->rt_file_read_bytes = 1; return fmt("__fennec_read_bytes(%s)", gen_expr(g, a[0])); }
     if (!strcmp(name, "write_bytes")) {
@@ -424,14 +456,16 @@ static char *gen_expr(CG *g, Expr *e) {
                 Type *pl = ok ? e->vtype->elem : e->vtype->err;
                 const char *acc = ok ? "val" : "err";
                 if (pl->kind == TY_ARRAY) {
+                    int id = g->label++;
+                    char *rnx = fmt("__fennec_r_%d", id);
                     g->rt_memcpy = 1;
                     g->rt_memset = 1;
-                    return fmt("__extension__ ({ %s __fennec_r; "
-                               "memset(&__fennec_r, 0, sizeof __fennec_r); "
-                               "__fennec_r.ok = %d; "
-                               "memcpy(__fennec_r.%s, %s, sizeof __fennec_r.%s); "
-                               "__fennec_r; })",
-                               rn, ok, acc, v, acc);
+                    return fmt("__extension__ ({ %s %s; "
+                               "memset(&%s, 0, sizeof %s); "
+                               "%s.ok = %d; "
+                               "memcpy(%s.%s, %s, sizeof %s.%s); "
+                               "%s; })",
+                               rn, rnx, rnx, rnx, rnx, ok, rnx, acc, v, rnx, acc, rnx);
                 }
                 return fmt("(%s){ .ok = %d, .%s = %s }", rn, ok, acc, v);
             }
@@ -464,6 +498,9 @@ static char *gen_expr(CG *g, Expr *e) {
         }
 
         case EX_TRY: {
+            int id = g->label++;
+            char *tn = fmt("__fennec_t_%d", id);
+            char *en = fmt("__fennec_e_%d", id);
             Expr *inner = e->u.attempt.e;
             Type *ot = inner->vtype;
             Type *ret = g->cur ? g->cur->ret : NULL;
@@ -475,16 +512,17 @@ static char *gen_expr(CG *g, Expr *e) {
             if (ot->err->kind == TY_ARRAY) {
                 g->rt_memcpy = 1;
                 g->rt_memset = 1;
-                return fmt("__extension__ ({ %s __fennec_t = %s; "
-                           "if (!__fennec_t.ok) { %s __fennec_e; "
-                           "memset(&__fennec_e, 0, sizeof __fennec_e); "
-                           "memcpy(__fennec_e.err, __fennec_t.err, sizeof __fennec_e.err); "
-                           "return __fennec_e; } "
-                           "__fennec_t.val; })", tmp, v, frt);
+                return fmt("__extension__ ({ %s %s = %s; "
+                           "if (!%s.ok) { %s %s; "
+                           "memset(&%s, 0, sizeof %s); "
+                           "memcpy(%s.err, %s.err, sizeof %s.err); "
+                           "return %s; } "
+                           "%s.val; })",
+                           tmp, tn, v, tn, frt, en, en, en, en, tn, en, en, tn);
             }
-            return fmt("__extension__ ({ %s __fennec_t = %s; "
-                       "if (!__fennec_t.ok) return (%s){ .ok = 0, .err = __fennec_t.err }; "
-                       "__fennec_t.val; })", tmp, v, frt);
+            return fmt("__extension__ ({ %s %s = %s; "
+                       "if (!%s.ok) return (%s){ .ok = 0, .err = %s.err }; "
+                       "%s.val; })", tmp, tn, v, tn, frt, tn, tn);
         }
 
         case EX_INDEX:
@@ -535,26 +573,28 @@ static char *gen_expr(CG *g, Expr *e) {
                     e->u.slit.fields[i].value->vtype->kind == TY_ARRAY)
                     has_array = 1;
             if (has_array) {
+                int id = g->label++;
+                char *sn = fmt("__fennec_s_%d", id);
                 g->rt_memcpy = 1;
                 g->rt_memset = 1;
-                char *buf = fmt("__extension__ ({ F_%s __fennec_s; "
-                                "memset(&__fennec_s, 0, sizeof __fennec_s);",
-                                e->u.slit.name);
+                char *buf = fmt("__extension__ ({ F_%s %s; "
+                                "memset(&%s, 0, sizeof %s);",
+                                e->u.slit.name, sn, sn, sn);
                 for (int i = 0; i < e->u.slit.nfields; i++) {
                     Expr *fv = e->u.slit.fields[i].value;
                     char *v = gen_expr(g, fv);
                     char *nb;
                     if (fv->vtype && fv->vtype->kind == TY_ARRAY)
-                        nb = fmt("%s memcpy(__fennec_s.%s, %s, sizeof __fennec_s.%s);",
-                                 buf, e->u.slit.fields[i].name, v,
-                                 e->u.slit.fields[i].name);
+                        nb = fmt("%s memcpy(%s.%s, %s, sizeof %s.%s);",
+                                 buf, sn, e->u.slit.fields[i].name, v,
+                                 sn, e->u.slit.fields[i].name);
                     else
-                        nb = fmt("%s __fennec_s.%s = %s;", buf,
+                        nb = fmt("%s %s.%s = %s;", buf, sn,
                                  e->u.slit.fields[i].name, v);
                     free(buf);
                     buf = nb;
                 }
-                char *r = fmt("%s __fennec_s; })", buf);
+                char *r = fmt("%s %s; })", buf, sn);
                 free(buf);
                 return r;
             }

@@ -5,18 +5,22 @@ Commands:
   lint      Check source and documentation files for basic hygiene problems.
   stats     Print a compact source inventory (optionally as JSON).
   ffi-gate  Run `fennec ffi --strict` over source files for review/CI.
+  c-quality Generate kernel C libraries twice, compare bytes, validate `#line`
+            mappings and compile with strict warnings and sanitizers.
 
 The script uses only the Python standard library and works on Windows, Linux,
 and macOS.
 """
 
 import argparse
+import contextlib
 import json
 import os
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 SOURCE_SUFFIXES = {".fnc", ".fncx"}
@@ -191,6 +195,182 @@ def cmd_ffi_gate(args):
     return 1 if failed else 0
 
 
+STRICT_CC_FLAGS = [
+    "-std=c11",
+    "-O2",
+    "-ffreestanding",
+    "-Wall",
+    "-Wextra",
+    "-Werror",
+    "-Wshadow",
+    "-Wconversion",
+    "-Wsign-conversion",
+    "-Wstrict-prototypes",
+    "-Wmissing-prototypes",
+]
+SANITIZER_CC_FLAGS = [
+    "-std=c11",
+    "-O1",
+    "-g",
+    "-ffreestanding",
+    "-fsanitize=address,undefined",
+    "-fno-omit-frame-pointer",
+    "-Wall",
+    "-Wextra",
+    "-Werror",
+    "-Wshadow",
+    "-Wconversion",
+    "-Wsign-conversion",
+    "-Wstrict-prototypes",
+    "-Wmissing-prototypes",
+]
+LINE_RE = re.compile(r'^#line\s+(\d+)\s+"((?:[^"\\]|\\.)*)"\s*$')
+
+
+def decode_line_path(text):
+    return text.replace('\\"', '"').replace('\\\\', '\\')
+
+
+def validate_line_directives(text, source_path):
+    findings = []
+    directives = 0
+    for number, raw in enumerate(text.splitlines(), 1):
+        match = LINE_RE.match(raw.strip())
+        if not match:
+            continue
+        directives += 1
+        target_line = int(match.group(1))
+        target_name = decode_line_path(match.group(2))
+        target = Path(target_name)
+        if target_line < 1:
+            findings.append(f"generated line {number}: invalid #line target {target_line}")
+            continue
+        if not target.is_absolute():
+            candidates = [Path.cwd() / target, source_path.parent / target]
+            target = next((candidate for candidate in candidates if candidate.exists()), target)
+        try:
+            if not target.exists():
+                findings.append(f"generated line {number}: #line file not found: {target_name}")
+                continue
+            line_count = len(target.read_bytes().decode("utf-8").splitlines())
+        except (OSError, UnicodeDecodeError) as exc:
+            findings.append(f"generated line {number}: cannot inspect {target_name}: {exc}")
+            continue
+        if target_line > line_count:
+            findings.append(
+                f"generated line {number}: #line {target_line} exceeds {target_name} ({line_count} lines)"
+            )
+    if directives == 0:
+        findings.append("generated C has no #line directives")
+    return directives, findings
+
+
+def compile_generated(cc, work_dir, stem, sanitize):
+    cfile = work_dir / (stem + ".c")
+    hdr_probe = work_dir / (stem + "_header_probe.c")
+    hdr_probe.write_text(f'#include "{stem}.h"\n', encoding="ascii")
+    steps = [
+        ("generated C", STRICT_CC_FLAGS + ["-c", str(cfile), "-o", str(work_dir / (stem + ".o"))]),
+        (
+            "generated header",
+            STRICT_CC_FLAGS
+            + ["-I", str(work_dir), "-c", str(hdr_probe), "-o", str(work_dir / (stem + "_header.o"))],
+        ),
+    ]
+    if sanitize:
+        steps.append(
+            (
+                "sanitized C",
+                SANITIZER_CC_FLAGS
+                + ["-c", str(cfile), "-o", str(work_dir / (stem + "_sanitize.o"))],
+            )
+        )
+    for label, args in steps:
+        proc = subprocess.run(
+            [cc, *args],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+        if proc.returncode != 0:
+            output = ((proc.stdout or "") + (proc.stderr or "")).strip()
+            return f"{label} strict compile failed: {output}"
+    return None
+
+
+def check_one_quality(fennec, cc, source, keep_dir=None, sanitize=True):
+    errors = []
+    temp = tempfile.TemporaryDirectory(prefix="fennec-quality-") if keep_dir is None else None
+    with temp if temp is not None else contextlib.nullcontext() as tmp:
+        base = Path(tmp) if keep_dir is None else Path(keep_dir)
+        base.mkdir(parents=True, exist_ok=True)
+        first = base / "first"
+        second = base / "second"
+        first.mkdir(exist_ok=True)
+        second.mkdir(exist_ok=True)
+        stem = source.stem
+        for outdir in (first, second):
+            lib = outdir / (stem + ".a")
+            proc = subprocess.run(
+                [fennec, "lib", str(source), "-o", str(lib), "--kernel"],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                check=False,
+            )
+            if proc.returncode != 0:
+                output = ((proc.stdout or "") + (proc.stderr or "")).strip()
+                return None, [f"fennec lib failed: {output}"]
+        for suffix in (".c", ".h"):
+            a = (first / (stem + suffix)).read_bytes()
+            b = (second / (stem + suffix)).read_bytes()
+            if a != b:
+                errors.append(f"non-deterministic generated {stem}{suffix}")
+        ctext = (first / (stem + ".c")).read_text(encoding="utf-8")
+        directives, findings = validate_line_directives(ctext, source)
+        errors.extend(findings)
+        compile_error = compile_generated(cc, first, stem, sanitize)
+        if compile_error:
+            errors.append(compile_error)
+    return directives, errors
+
+
+def cmd_c_quality(args):
+    fennec = find_fennec(args.fennec)
+    if not fennec or not (Path(fennec).exists() or shutil.which(fennec)):
+        print("c-quality: fennec executable not found; use --fennec or build it", file=sys.stderr)
+        return 2
+    cc = args.cc or os.environ.get("FENNEC_HOST_CC") or "gcc"
+    if not (Path(cc).exists() or shutil.which(cc)):
+        print(f"c-quality: C compiler not found: {cc}", file=sys.stderr)
+        return 2
+    files = list(iter_files(args.paths, SOURCE_SUFFIXES))
+    if not files:
+        print("c-quality: no .fnc or .fncx files found", file=sys.stderr)
+        return 1
+    failed = 0
+    for path in files:
+        keep = Path(args.keep) / path.stem if args.keep else None
+        directives, errors = check_one_quality(
+            fennec, cc, path, keep_dir=keep, sanitize=not args.no_sanitize
+        )
+        if errors:
+            failed += 1
+            print(f"FAIL {path}")
+            for item in errors:
+                for line in item.splitlines():
+                    print(f"  {line}")
+        else:
+            print(f"ok   {path} (deterministic, strict, header, sanitize={not args.no_sanitize}, #line={directives})")
+    print(f"c-quality: {len(files)} file(s), {failed} failed")
+    return 1 if failed else 0
+
+
 def build_parser():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="command", required=True)
@@ -211,6 +391,14 @@ def build_parser():
     gate.add_argument("paths", nargs="*", help="files or directories (default: lib)")
     gate.add_argument("--fennec", help="path to the fennec executable")
     gate.set_defaults(func=cmd_ffi_gate)
+
+    quality = sub.add_parser("c-quality", help="verify generated kernel C is deterministic, strict and sanitized")
+    quality.add_argument("paths", nargs="+", help="Fennec source files or directories")
+    quality.add_argument("--fennec", help="path to the fennec executable")
+    quality.add_argument("--cc", help="C compiler (default: FENNEC_HOST_CC or gcc)")
+    quality.add_argument("--keep", help="keep generated artifacts under this directory")
+    quality.add_argument("--no-sanitize", action="store_true", help="skip ASan/UBSan compile check")
+    quality.set_defaults(func=cmd_c_quality)
     return parser
 
 

@@ -1086,6 +1086,117 @@ if ($LASTEXITCODE -ne 0) {
     }
 }
 
+# External Cortex-M3 project: own startup, linker and BSP, linked against
+# generated kernel libraries and run under QEMU.
+if (-not (Get-Command arm-none-eabi-gcc -ErrorAction SilentlyContinue)) {
+    Write-Host "skip cortex_m_app (arm-none-eabi-gcc not found)"
+} elseif (-not (Get-Command qemu-system-arm -ErrorAction SilentlyContinue)) {
+    Write-Host "skip cortex_m_app (qemu-system-arm not found)"
+} else {
+    $cappsrc = Join-Path $proj "examples/cortex_m_app"
+    $cappdir = Join-Path $build "cortex_m_app"
+    New-Item -ItemType Directory -Path $cappdir -Force | Out-Null
+    $g1 = Join-Path $cappdir "gateway.a"
+    $g2 = Join-Path $cappdir "updater.a"
+    Push-Location $proj
+    $caplog1 = & $fennec lib examples/modbus_gateway/gateway.fncx -o $g1 --kernel 2>&1
+    $cappret1 = $LASTEXITCODE
+    $caplog2 = & $fennec lib examples/ota_updater/updater.fncx -o $g2 --kernel 2>&1
+    $cappret2 = $LASTEXITCODE
+    Pop-Location
+    if ($cappret1 -ne 0 -or $cappret2 -ne 0) {
+        Write-Host "FAIL cortex_m_app (fennec lib): $caplog1 $caplog2"
+        $fail++
+    } else {
+        $caplog = ""
+        $capok = $true
+        $capflags = @(
+            "-std=c11", "-O2", "-ffreestanding", "-Wall", "-Wextra", "-Werror",
+            "-Wshadow", "-Wconversion", "-Wsign-conversion", "-Wstrict-prototypes",
+            "-Wmissing-prototypes", "-mthumb", "-mcpu=cortex-m3",
+            "-ffunction-sections", "-fdata-sections",
+            ("-I" + $cappdir),
+            ("-I" + (Join-Path $cappsrc "include")),
+            ("-I" + (Join-Path $cappsrc "bsp"))
+        )
+        $capsrcs = @(
+            @{ src = (Join-Path $cappsrc "main.c"); obj = (Join-Path $cappdir "main.o") },
+            @{ src = (Join-Path $cappdir "gateway.c"); obj = (Join-Path $cappdir "gateway.o") },
+            @{ src = (Join-Path $cappdir "updater.c"); obj = (Join-Path $cappdir "updater.o") },
+            @{ src = (Join-Path $cappsrc "bsp/bsp.c"); obj = (Join-Path $cappdir "bsp.o") },
+            @{ src = (Join-Path $cappsrc "bsp/startup.S"); obj = (Join-Path $cappdir "startup.o") }
+        )
+        $capobjs = @()
+        foreach ($item in $capsrcs) {
+            $caplog = & arm-none-eabi-gcc @capflags -c $item.src -o $item.obj 2>&1
+            if ($LASTEXITCODE -ne 0 -or $caplog) {
+                Write-Host "FAIL cortex_m_app (compile $($item.src)): $caplog"
+                $capok = $false
+                break
+            }
+            $capobjs += $item.obj
+        }
+        $capelf = Join-Path $cappdir "app.elf"
+        if ($capok) {
+            $caplog = & arm-none-eabi-gcc @capflags @capobjs -nostdlib "-Wl,--gc-sections" "-Wl,--no-warn-rwx-segments" ("-Wl,-T," + (Join-Path $cappsrc "bsp/linker.ld")) "-lgcc" -o $capelf 2>&1
+            if ($LASTEXITCODE -ne 0 -or $caplog) {
+                Write-Host "FAIL cortex_m_app (link): $caplog"
+                $capok = $false
+            }
+        }
+        if ($capok) {
+            $capqargs = @("-M", "lm3s6965evb", "-display", "none", "-serial", "stdio", "-monitor", "none", "-semihosting-config", "enable=on,target=native", "-kernel", $capelf)
+            $actual = Normalize (& qemu-system-arm @capqargs 2>&1 | Out-String)
+            $qexit = $LASTEXITCODE
+            $expected = Normalize (Get-Content -LiteralPath (Join-Path $cappsrc "expected.txt") -Raw)
+            if ($qexit -ne 0) {
+                Write-Host "FAIL cortex_m_app (qemu exit $qexit)"
+                $fail++
+            } elseif ($actual -ne $expected) {
+                Write-Host "FAIL cortex_m_app (output mismatch)"
+                Write-Host "  expected: '$expected'"
+                Write-Host "  actual:   '$actual'"
+                $fail++
+            } else {
+                Write-Host "ok   cortex_m_app"
+                $pass++
+            }
+        } else {
+            $fail++
+        }
+    }
+}
+
+# Generated kernel C quality gate: deterministic output, #line mappings,
+# strict warnings and ASan/UBSan compilation.
+$qualityFiles = @(
+    "lib/modbus.fncx", "lib/ota.fncx", "lib/framing.fncx",
+    "lib/modbus_stream.fncx", "lib/isotp.fncx", "lib/sha256.fncx",
+    "lib/modbus_ascii.fncx", "lib/crc.fncx", "tests/kernel/atomics.fncx",
+    "examples/industrial_bridge/bridge.fncx",
+    "examples/modbus_gateway/gateway.fncx",
+    "examples/ota_updater/updater.fncx"
+)
+$qoutbase = Join-Path $build "c_quality"
+New-Item -ItemType Directory -Path $qoutbase -Force | Out-Null
+$qtool = Join-Path $proj "tools/fennec_tools.py"
+Push-Location $proj
+foreach ($qrel in $qualityFiles) {
+    $qsrc = Join-Path $proj $qrel
+    $qname = [System.IO.Path]::GetFileNameWithoutExtension($qsrc)
+    $qkeep = Join-Path $qoutbase $qname
+    $qout = & python $qtool c-quality $qsrc --fennec $fennec --cc $hostcc --keep $qkeep 2>&1
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "FAIL c_quality_$qname"
+        Write-Host "$qout"
+        $fail++
+    } else {
+        Write-Host "ok   c_quality_$qname"
+        $pass++
+    }
+}
+Pop-Location
+
 Write-Host ""
 Write-Host "$pass passed, $fail failed"
 if ($fail -ne 0) { exit 1 }

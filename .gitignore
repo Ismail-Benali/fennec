@@ -17,6 +17,7 @@ a.out
 # Test build output
 /tests/build/
 /tests/multifile/app.c
+/examples/cortex_m_app/build/
 
 # Local build output
 /build/

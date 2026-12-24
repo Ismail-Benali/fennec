@@ -35,10 +35,19 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           pwsh -NoProfile -File tests/negative.ps1
           exit $LASTEXITCODE
-      - name: Developer tools tests
+      - name: Developer tools and generated C quality
         shell: pwsh
         run: |
+          $env:Path = "${{ steps.msys2.outputs.msys2-location }}\ucrt64\bin;$env:Path"
           python -m unittest discover -s tests/tools -p "test_*.py" -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $files = @("lib/modbus.fncx", "lib/ota.fncx", "lib/framing.fncx",
+            "lib/modbus_stream.fncx", "lib/isotp.fncx", "lib/sha256.fncx",
+            "lib/modbus_ascii.fncx", "lib/crc.fncx", "tests/kernel/atomics.fncx",
+            "examples/industrial_bridge/bridge.fncx",
+            "examples/modbus_gateway/gateway.fncx",
+            "examples/ota_updater/updater.fncx")
+          python tools/fennec_tools.py c-quality @files --fennec ./fennec.exe --cc gcc --keep tests/build/c-quality
           exit $LASTEXITCODE
 
   linux:
@@ -58,9 +67,26 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           pwsh -NoProfile -File tests/negative.ps1
           exit $LASTEXITCODE
-      - name: Developer tools tests
+      - name: Developer tools and generated C quality tests
         run: |
+          set -e
           python -m unittest discover -s tests/tools -p "test_*.py" -v
+          python tools/fennec_tools.py c-quality \
+            lib/modbus.fncx lib/ota.fncx lib/framing.fncx \
+            lib/modbus_stream.fncx lib/isotp.fncx lib/sha256.fncx \
+            lib/modbus_ascii.fncx lib/crc.fncx tests/kernel/atomics.fncx \
+            examples/industrial_bridge/bridge.fncx \
+            examples/modbus_gateway/gateway.fncx \
+            examples/ota_updater/updater.fncx \
+            --fennec ./fennec --cc gcc --keep tests/build/c-quality
+      - name: External Cortex-M3 project via Makefile
+        run: |
+          set -e
+          make -C examples/cortex_m_app FENNEC=../../fennec clean all
+          make -C examples/cortex_m_app FENNEC=../../fennec run > tests/build/cortex_m_make.raw
+          tr -d '\r' < examples/cortex_m_app/expected.txt > tests/build/cortex_m_make.expected
+          tr -d '\r' < tests/build/cortex_m_make.raw > tests/build/cortex_m_make.actual
+          diff -u tests/build/cortex_m_make.expected tests/build/cortex_m_make.actual
       - name: Gateway fuzz with ASan and UBSan
         run: |
           set -e

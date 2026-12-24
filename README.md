@@ -633,6 +633,28 @@ verification and a trusted rollback-floor policy outside the application image.
 The power-loss tests are deterministic software simulations, not measurements
 of a physical NOR device or brown-out timing.
 
+### External Cortex-M3 integration example
+
+`examples/cortex_m_app/` is a complete external C project that uses generated
+Fennec kernel libraries without the compiler's `targets/` support files. It
+provides its own `bsp/startup.S`, `bsp/linker.ld`, `bsp/bsp.c` (UART0 output and
+semihosting exit), `include/bsp.h`, `main.c`, `Makefile` and `expected.txt`.
+The build generates `gateway.c`/`gateway.h` from `examples/modbus_gateway/` and
+`updater.c`/`updater.h` from `examples/ota_updater/`, includes both headers in
+one C translation unit and cross-compiles all C with `arm-none-eabi-gcc` under
+strict warnings. The QEMU program exercises the Modbus RTU/TCP gateway
+including a cached duplicate request and the streaming OTA updater plus TLV
+manifest validation:
+
+```bash
+make -C examples/cortex_m_app FENNEC=../../fennec all
+make -C examples/cortex_m_app FENNEC=../../fennec run
+```
+
+On Windows pass `FENNEC=../../fennec.exe` if the compiler binary has that name.
+This is an external BSP and linker proof on `lm3s6965evb`, not a vendor board
+port or a claim that the generated C is correct for every Cortex-M device.
+
 Run both test suites with one command (Windows, PowerShell):
 
 ```bash
@@ -1217,13 +1239,19 @@ dereference.
 python tools/fennec_tools.py lint --max-line 120 lib tests/cases
 python tools/fennec_tools.py stats --per-file lib
 python tools/fennec_tools.py ffi-gate lib
+python tools/fennec_tools.py c-quality examples/modbus_gateway/gateway.fncx
 ```
 
 `lint` checks trailing whitespace, tabs, final newlines, line length and
 non-ASCII text; `stats` reports Fennec source size and declarations (with
 `--json` for automation); `ffi-gate` runs `fennec ffi --strict` over files and
-fails if risky `extern`/export declarations are reported. Use `--fennec` to
-point at a specific compiler binary.
+fails if risky `extern`/export declarations are reported. `c-quality` generates
+kernel-profile libraries twice, compares the C/header bytes for determinism,
+validates generated `#line` mappings, compiles the generated C and a header
+probe with strict warnings, and compiles the generated C with ASan/UBSan unless
+`--no-sanitize` is passed. Use `--fennec`, `--cc` and `--keep` to select the
+compiler, C compiler and output directory. `c-quality` is a host-side quality
+gate, not target execution or a formal proof.
 
 For review and integration guidance, see `SCOPE.md` and `SAFETY.md`.
 
@@ -1258,7 +1286,7 @@ emits C from the already-checked AST.
 | `fennec_spec.md` | Language specification (Core 1.0, frozen) |
 | `SAFETY.md` | Safety guarantees, trust boundaries and C audit guide |
 | `SCOPE.md` | Concise scope, out-of-scope limits, trust boundaries and review checklist |
-| `tools/` | Dependency-free developer CLI (`lint`, `stats`, `ffi-gate`) with Python unit tests |
+| `tools/` | Dependency-free developer CLI (`lint`, `stats`, `ffi-gate`, `c-quality`) with Python unit tests |
 | `editors/vscode/` | VS Code syntax highlighting, language configuration and snippets |
 | `selfhost/lexer.fnc` | Fennec-written lexer (start of the self-hosted compiler) |
 | `selfhost/parser.fnc` | Fennec-written recursive-descent parser reporting token/statement counters and first error line |
@@ -1266,6 +1294,7 @@ emits C from the already-checked AST.
 | `examples/industrial_bridge/` | Kernel-profile SLIP/RTU <-> Modbus TCP gateway component |
 | `examples/modbus_gateway/` | Kernel-profile single-slave RS-485 Modbus RTU <-> Modbus TCP gateway state machine |
 | `examples/ota_updater/` | Kernel-profile streaming FOTA upload with incremental CRC-32, framing integration, policy checks, A/B staging and central boot decision helper |
+| `examples/cortex_m_app/` | External Cortex-M3 QEMU project with its own BSP, startup, linker and generated kernel libraries |
 | `test.fnc`, `examples/` | Sample programs |
 | `targets/` | Bare-metal startup, linker scripts and UART/exit support per target |
 | `tests/cases/` | Golden tests (compile + run + compare output) |
@@ -1390,6 +1419,12 @@ Fennec is an early but usable language. Implemented and tested:
 - architecture-specific wrappers (`lib/arch_arm.fncx`, `lib/arch_rv32.fncx`)
   and external `.S` routines called through `extern "C"`, tested on Cortex-M3
   and RV32 QEMU targets
+- external Cortex-M3 integration project (`examples/cortex_m_app/`) with its
+  own BSP, startup and linker, built against generated gateway/updater kernel
+  libraries and executed under QEMU
+- generated-C quality gate (`tools/fennec_tools.py c-quality`) checking
+  deterministic kernel C/header output, `#line` mappings, strict host
+  compilation and ASan/UBSan compilation
 - diagnostics include a source excerpt and caret in addition to
   `file:line:col: error: message`
 - a unified driver: `fennec run`, `fennec check`, `fennec test`, `fennec build`,
@@ -1397,13 +1432,15 @@ Fennec is an early but usable language. Implemented and tested:
 
 Test suites: `tests/run.ps1` (golden outputs, the static-library link test,
 deterministic fuzz tests, bare-metal QEMU targets when the cross tools are
-installed, 5 minimal freestanding library tests, 8 kernel-profile library tests,
-architecture wrapper and external `.S` QEMU tests, and the industrial bridge,
-Modbus gateway, Modbus ASCII, OTA updater, ISO-TP, OTA installer and
+installed, 6 minimal freestanding library tests, 9 kernel-profile library tests,
+architecture wrapper and external `.S` QEMU tests, the external
+`cortex_m_app` QEMU project, 12 generated-C quality checks, and the industrial
+bridge, Modbus gateway, Modbus ASCII, OTA updater, ISO-TP, OTA installer and
 OTA-over-ISO-TP tests) and `tests/negative.ps1` (rejected programs, run-time
 checks, kernel-profile rejections and the diagnostic excerpt check), or
-`fennec test`. Current baseline: 99 positive checks, 97 negative checks and
-5 Python tool tests passing. CI also builds and tests with Clang on Linux.
+`fennec test`. Current baseline: 112 positive checks, 97 negative checks and
+10 Python tool tests passing. CI also builds and tests with Clang on Linux and
+runs the external Cortex-M3 project through its `Makefile` on Linux.
 
 Still planned:
 

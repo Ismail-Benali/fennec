@@ -14,16 +14,16 @@ static void emit_defers(CG *g) {
 /* ------------------------------------------------------------------ */
 
 static void emit_result_bind(CG *g, const char *indent, const char *acc,
-                             Type *pt, const char *name) {
+                             Type *pt, const char *name, const char *mtmp) {
     if (pt->kind == TY_ARRAY) {
         g->rt_memcpy = 1;
         char *et = ctype(pt->elem);
         fprintf(g->out, "%s%s %s[%d];\n", indent, et, name, pt->len);
-        fprintf(g->out, "%smemcpy(%s, __fennec_m.%s, sizeof %s);\n",
-                indent, name, acc, name);
+        fprintf(g->out, "%smemcpy(%s, %s.%s, sizeof %s);\n",
+                indent, name, mtmp, acc, name);
     } else {
-        fprintf(g->out, "%s__typeof__(__fennec_m.%s) %s = __fennec_m.%s;\n",
-                indent, acc, name, acc);
+        fprintf(g->out, "%s__typeof__(%s.%s) %s = %s.%s;\n",
+                indent, mtmp, acc, name, mtmp, acc);
     }
     fprintf(g->out, "%s(void)%s;\n", indent, name);
 }
@@ -120,15 +120,17 @@ static void gen_stmt(CG *g, Stmt *s) {
         }
         case ST_IF: {
             if (s->u.iff.is_let) {
+                int id = g->label++;
+                char *mname = fmt("__fennec_m_%d", id);
                 char *v = gen_expr(g, s->u.iff.let_expr);
-                const char *cond = s->u.iff.let_kind == 1 ? "__fennec_m.ok" : "!__fennec_m.ok";
+                char *cond = fmt("%s%s.ok", s->u.iff.let_kind == 1 ? "" : "!", mname);
                 const char *acc = s->u.iff.let_kind == 1 ? "val" : "err";
-                fprintf(g->out, "    { __typeof__(%s) __fennec_m = %s;\n", v, v);
+                fprintf(g->out, "    { __typeof__(%s) %s = %s;\n", v, mname, v);
                 emit_cond(g, "    if ", cond, " {\n");
                 if (s->u.iff.let_bind) {
                     Type *rt = s->u.iff.let_expr->vtype;
                     Type *pt = s->u.iff.let_kind == 1 ? rt->elem : rt->err;
-                    emit_result_bind(g, "        ", acc, pt, s->u.iff.let_bind);
+                    emit_result_bind(g, "        ", acc, pt, s->u.iff.let_bind, mname);
                 }
                 for (int i = 0; i < s->u.iff.then_n; i++) gen_stmt(g, s->u.iff.then_body[i]);
                 fprintf(g->out, "    }");
@@ -154,17 +156,19 @@ static void gen_stmt(CG *g, Stmt *s) {
         }
         case ST_WHILE: {
             if (s->u.wh.is_let) {
+                int id = g->label++;
+                char *mname = fmt("__fennec_m_%d", id);
                 char *v = gen_expr(g, s->u.wh.let_expr);
-                const char *stop = s->u.wh.let_kind == 1 ? "!__fennec_m.ok" : "__fennec_m.ok";
+                char *stop = fmt("%s%s.ok", s->u.wh.let_kind == 1 ? "!" : "", mname);
                 const char *acc = s->u.wh.let_kind == 1 ? "val" : "err";
                 fprintf(g->out, "    for (;;) {\n");
-                fprintf(g->out, "        __typeof__(%s) __fennec_m = %s;\n", v, v);
+                fprintf(g->out, "        __typeof__(%s) %s = %s;\n", v, mname, v);
                 fprintf(g->out, "        if (%s) break;\n", stop);
                 fprintf(g->out, "        {\n");
                 if (s->u.wh.let_bind) {
                     Type *rt = s->u.wh.let_expr->vtype;
                     Type *pt = s->u.wh.let_kind == 1 ? rt->elem : rt->err;
-                    emit_result_bind(g, "            ", acc, pt, s->u.wh.let_bind);
+                    emit_result_bind(g, "            ", acc, pt, s->u.wh.let_bind, mname);
                 }
                 for (int i = 0; i < s->u.wh.n; i++) gen_stmt(g, s->u.wh.body[i]);
                 fprintf(g->out, "        }\n    }\n");
@@ -178,38 +182,44 @@ static void gen_stmt(CG *g, Stmt *s) {
         }
         case ST_FOR: {
             if (s->u.fr.is_range) {
+                int id = g->label++;
+                char *fromn = fmt("__fennec_from_%d", id);
+                char *ton = fmt("__fennec_to_%d", id);
                 char *from = gen_expr(g, s->u.fr.from);
                 char *to = gen_expr(g, s->u.fr.to);
                 g->rt_error = 1;
                 fprintf(g->out,
-                        "    { int64_t __fennec_from = (int64_t)(%s); int64_t __fennec_to = (int64_t)(%s);\n",
-                        from, to);
+                        "    { int64_t %s = (int64_t)(%s); int64_t %s = (int64_t)(%s);\n",
+                        fromn, from, ton, to);
                 fprintf(g->out,
-                        "    if (__fennec_from < (-2147483647LL - 1) || __fennec_from > 2147483647LL || "
-                        "__fennec_to < (-2147483647LL - 1) || __fennec_to > 2147483647LL) "
+                        "    if (%s < (-2147483647LL - 1) || %s > 2147483647LL || "
+                        "%s < (-2147483647LL - 1) || %s > 2147483647LL) "
                         "__fennec_runtime_error(\"for-range bounds out of range\", %d);\n",
-                        s->line);
+                        fromn, fromn, ton, ton, s->line);
                 fprintf(g->out,
-                        "    for (int32_t %s = (int32_t)__fennec_from; %s < (int32_t)__fennec_to; %s++) {\n",
-                        s->u.fr.var, s->u.fr.var, s->u.fr.var);
+                        "    for (int32_t %s = (int32_t)%s; %s < (int32_t)%s; %s++) {\n",
+                        s->u.fr.var, fromn, s->u.fr.var, ton, s->u.fr.var);
                 for (int i = 0; i < s->u.fr.n; i++) gen_stmt(g, s->u.fr.body[i]);
                 fprintf(g->out, "    } }\n");
                 break;
             }
+            int id = g->label++;
+            char *itn = fmt("__fennec_it_%d", id);
+            char *in = fmt("__fennec_i_%d", id);
             char *coll = gen_expr(g, s->u.fr.coll);
             char *et = ctype(s->u.fr.elem);
             if (s->u.fr.coll_is_slice)
-                fprintf(g->out, "    { F_slice __fennec_it = %s;\n", coll);
+                fprintf(g->out, "    { F_slice %s = %s;\n", itn, coll);
             else
                 fprintf(g->out,
-                        "    { F_slice __fennec_it = { (void *)(%s), "
+                        "    { F_slice %s = { (void *)(%s), "
                         "(int32_t)(sizeof(%s) / sizeof((%s)[0])) };\n",
-                        coll, coll, coll);
+                        itn, coll, coll, coll);
             fprintf(g->out,
-                    "    for (int32_t __fennec_i = 0; __fennec_i < __fennec_it.len; "
-                    "__fennec_i++) {\n");
-            fprintf(g->out, "        %s %s = ((%s *)__fennec_it.data)[__fennec_i];\n",
-                    et, s->u.fr.var, et);
+                    "    for (int32_t %s = 0; %s < %s.len; %s++) {\n",
+                    in, in, itn, in);
+            fprintf(g->out, "        %s %s = ((%s *)%s.data)[%s];\n",
+                    et, s->u.fr.var, et, itn, in);
             fprintf(g->out, "        (void)%s;\n", s->u.fr.var);
             for (int i = 0; i < s->u.fr.n; i++) gen_stmt(g, s->u.fr.body[i]);
             fprintf(g->out, "    }\n    }\n");
@@ -219,10 +229,12 @@ static void gen_stmt(CG *g, Stmt *s) {
             if (s->u.ret) {
                 char *v = gen_expr(g, s->u.ret);
                 if (g->ndefers) {
+                    int id = g->label++;
                     char *rt = ctype(g->cur->ret ? g->cur->ret : type_int(32, 1));
-                    fprintf(g->out, "    { %s __fennec_ret = %s;\n", rt, v);
+                    char *retn = fmt("__fennec_ret_%d", id);
+                    fprintf(g->out, "    { %s %s = %s;\n", rt, retn, v);
                     emit_defers(g);
-                    fprintf(g->out, "    return __fennec_ret; }\n");
+                    fprintf(g->out, "    return %s; }\n", retn);
                 } else {
                     fprintf(g->out, "    return %s;\n", v);
                 }
@@ -258,7 +270,8 @@ static void gen_stmt(CG *g, Stmt *s) {
                     break;
                 }
                 int lbl = g->label++;
-                fprintf(g->out, "    { __typeof__(%s) __fennec_m = %s;\n", subj, subj);
+                char *mname = fmt("__fennec_m_%d", lbl);
+                fprintf(g->out, "    { __typeof__(%s) %s = %s;\n", subj, mname, subj);
                 for (int i = 0; i < s->u.match.narms; i++) {
                     MatchArm *arm = &s->u.match.arms[i];
                     if (arm->is_wild) {
@@ -272,15 +285,13 @@ static void gen_stmt(CG *g, Stmt *s) {
                         fprintf(g->out, "    }\n");
                         continue;
                     }
-                    const char *cond = arm->result_kind == 1
-                                           ? "__fennec_m.ok"
-                                           : "!__fennec_m.ok";
+                    char *cond = fmt("%s%s.ok", arm->result_kind == 1 ? "" : "!", mname);
                     const char *acc = arm->result_kind == 1 ? "val" : "err";
                     emit_cond(g, "    if ", cond, " {\n");
                     if (arm->bind) {
                         Type *rt = s->u.match.subject->vtype;
                         Type *pt = arm->result_kind == 1 ? rt->elem : rt->err;
-                        emit_result_bind(g, "        ", acc, pt, arm->bind);
+                        emit_result_bind(g, "        ", acc, pt, arm->bind, mname);
                     }
                     if (arm->guard) {
                         char *gv = gen_expr(g, arm->guard);
@@ -320,7 +331,8 @@ static void gen_stmt(CG *g, Stmt *s) {
                     break;
                 }
                 int lbl = g->label++;
-                fprintf(g->out, "    { __typeof__(%s) __fennec_s = %s;\n", subj, subj);
+                char *sname = fmt("__fennec_s_%d", lbl);
+                fprintf(g->out, "    { __typeof__(%s) %s = %s;\n", subj, sname, subj);
                 for (int i = 0; i < s->u.match.narms; i++) {
                     MatchArm *arm = &s->u.match.arms[i];
                     if (arm->is_wild) {
@@ -338,13 +350,13 @@ static void gen_stmt(CG *g, Stmt *s) {
                     char *cond;
                     long long lo = arm->is_negative ? -arm->ival : arm->ival;
                     if (arm->has_range)
-                        cond = fmt("(__fennec_s >= %lld && __fennec_s %s %lld)",
-                                   lo, arm->range_inclusive ? "<=" : "<", arm->hi);
+                        cond = fmt("(%s >= %lld && %s %s %lld)", sname, lo, sname,
+                                   arm->range_inclusive ? "<=" : "<", arm->hi);
                     else {
                         char *cv = arm->enum_type
                                        ? enum_const(arm->enum_type, arm->enum_item)
                                        : fmt("%lld", lo);
-                        cond = fmt("__fennec_s == %s", cv);
+                        cond = fmt("%s == %s", sname, cv);
                     }
                     if (arm->guard) {
                         char *gv = gen_expr(g, arm->guard);
@@ -385,10 +397,13 @@ static void gen_stmt(CG *g, Stmt *s) {
             g->rt_arena = 1;
             g->rt_alloc = 1;
             g->rt_error = 1;
+            int id = g->label++;
+            char *mark = fmt("__fennec_arena_mark_%d", id);
             fprintf(g->out, "    {\n");
-            fprintf(g->out, "        __fennec_mem_node *__fennec_arena_mark "
-                            "__attribute__((cleanup(__fennec_arena_cleanup))) = __fennec_mem_head;\n");
-            fprintf(g->out, "        (void)__fennec_arena_mark;\n");
+            fprintf(g->out, "        __fennec_mem_node *%s "
+                            "__attribute__((cleanup(__fennec_arena_cleanup))) = __fennec_mem_head;\n",
+                    mark);
+            fprintf(g->out, "        (void)%s;\n", mark);
             for (int i = 0; i < s->u.arena_blk.n; i++)
                 gen_stmt(g, s->u.arena_blk.body[i]);
             fprintf(g->out, "    }\n");

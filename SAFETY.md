@@ -554,6 +554,11 @@ contract.
    it with warnings enabled, for example:
    `gcc -std=c11 -O2 -Wall -Wextra -ffreestanding -c build/lib.c -o build/lib.o`.
    Use `fennec check file.fnc` for a fast parse/type-check pass before codegen.
+   For kernel-profile libraries, `python tools/fennec_tools.py c-quality
+   component.fnc` generates the library twice, compares the C/header bytes,
+   checks `#line` bounds, compiles the generated C and a header probe with
+   strict warnings, and compiles with ASan/UBSan unless `--no-sanitize` is
+   passed. This is a host-side quality gate, not target execution or proof.
 4. Inspect the generated source. For an allocation-free freestanding or kernel
    component, check that it has `#include` lines only for `<stdint.h>`,
    `<stdbool.h>` and `<stddef.h>` (plus intentional imported headers), and
@@ -578,7 +583,11 @@ contract.
   `tests/runtime_safety`, `tests/arch_arm`, `tests/arch_rv32`,
   `tests/asm_external`, `tests/minimal`, `tests/kernel`,
   `tests/kernel_negative`) and add tests for every new parser or boundary.
-  For `.S` files, also review the assembly source and target ABI by hand.
+  Build and run the external `examples/cortex_m_app/` Makefile project as a
+  reference integration: it supplies its own startup, linker and BSP, includes
+  two generated headers in one C translation unit and runs generated gateway
+  and updater libraries under QEMU. For `.S` files, also review the assembly
+  source and target ABI by hand.
 7. For bare-metal builds, verify `-nostdlib` and the link map: unresolved
    symbols should be only intended `extern` functions, target support and
    compiler runtime (`libgcc`). Check stack usage, interrupt safety and that
@@ -616,3 +625,6 @@ contract.
 - The kernel profile is a build-time feature restriction, not a formal
   guarantee that generated C is freestanding-correct on every toolchain;
   inspect the emitted C, includes, symbols and link map.
+- `c-quality`, strict host compilation and hosted ASan/UBSan runs exercise
+  generated C with the host toolchain; they do not replace target compilation,
+  target execution, hardware timing or formal verification.

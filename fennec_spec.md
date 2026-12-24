@@ -797,6 +797,24 @@ separate program without generating C. It reports `fennec: check ok (N files)`
 on success and uses the normal diagnostic format and non-zero exit status on
 failure.
 
+### 12.3 Generated-C quality checks
+
+`python tools/fennec_tools.py c-quality <files...>` is an optional repository
+tool for kernel-profile libraries. It runs `fennec lib ... --kernel` twice and
+compares the generated `.c` and `.h` output byte for byte, verifies that
+`#line` entries stay inside the source bounds, compiles the generated C and a
+header probe with strict warnings, and compiles with ASan/UBSan unless
+`--no-sanitize` is passed. `--fennec`, `--cc` and `--keep` select the compiler,
+host C compiler and retained output directory. This gate checks generated-C
+quality on the host; it is not target execution or a language semantic
+guarantee.
+
+`examples/cortex_m_app/` is an external Cortex-M3 project that generates
+libraries from `examples/modbus_gateway/gateway.fncx` and
+`examples/ota_updater/updater.fncx`, supplies its own BSP, startup file,
+linker script and `Makefile`, includes both generated headers in one C
+translation unit and runs the resulting image under QEMU.
+
 ## 13. Cross-compilation targets
 
 The `fennec cross` driver command compiles a program to a bare-metal ELF:

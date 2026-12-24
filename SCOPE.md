@@ -41,6 +41,9 @@ safe Fennec code (that is, code outside `unsafe` and without `extern` calls):
   items for an enum;
 - deterministic, readable C output without hidden threads, garbage collection,
   or runtime reflection;
+- a repository quality gate (`tools/fennec_tools.py c-quality`) that checks
+  deterministic kernel-profile C/header output, `#line` bounds, strict host
+  compilation and host ASan/UBSan compilation (not target execution);
 - selective minimal runtimes for `--freestanding`, `--kernel`, and library
   builds, so allocation-free components do not pull in libc allocation, stdio,
   file, or formatting helpers;
@@ -85,7 +88,12 @@ The following are explicitly not guaranteed:
   testing on the target.
 - The correctness of the host C compiler, linker, startup files, or linker
   scripts. Fennec trusts the selected C toolchain (GCC or Clang) and the
-  target package.
+  target package. The QEMU startup/BSP files under `targets/` and
+  `examples/cortex_m_app/` are reference integration material, not a vendor
+  board port, pin/clock configuration, or production BSP.
+- Target execution, hardware timing, and target sanitizer behavior inferred
+  from `c-quality` or hosted ASan/UBSan runs. Those checks compile or run
+  generated C on the host and do not replace target testing.
 - Dynamic `printf`/`print` format strings. Literal formats are checked at
   compile time; non-literal formats are not validated, so untrusted data must
   be passed as `%s`, never as the format string.
@@ -135,6 +143,8 @@ For a component intended for production:
   `asm` is the last resort.
 - Check that allocation-free and kernel-profile outputs contain no forbidden
   runtime helpers, libc allocation, stdio, file, or formatting services.
+  Run `python tools/fennec_tools.py c-quality` on kernel-profile sources and
+  review its strict-warning and sanitizer results as host evidence only.
 - Confirm that no untrusted value can become a format string, array length,
   pointer, or unchecked arithmetic operand.
 - For OTA: verify signatures independently of CRC, bind images to hardware,
@@ -142,7 +152,10 @@ For a component intended for production:
   at every erase/program step leaves a bootable state on the actual device.
 - For C integration: compile one translation unit including the generated
   headers, check struct sizes and alignment with static assertions, and test
-  every exported symbol from C.
+  every exported symbol from C. Build and run the external
+  `examples/cortex_m_app/` project (or an equivalent project for the real
+  target) to verify the generated libraries against an independent BSP,
+  startup file and linker script.
 
 ## 6. Status
 

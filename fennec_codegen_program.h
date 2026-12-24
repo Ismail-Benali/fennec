@@ -421,6 +421,9 @@ void fennec_generate_opts(Program *prog, const char *out_path,
     else gen_runtime(out);
 
     if (opts.library && !opts.kernel) {
+        fputs("void fennec_runtime_init(void);\n"
+              "void fennec_runtime_cleanup(void);\n"
+              "void fennec_set_panic_hook(void (*h)(const char *, int32_t));\n", out);
         fputs("void fennec_runtime_init(void) { __fennec_runtime_init(); }\n", out);
         if (rn.alloc)
             fputs("void fennec_runtime_cleanup(void) { __fennec_mem_release(); }\n", out);

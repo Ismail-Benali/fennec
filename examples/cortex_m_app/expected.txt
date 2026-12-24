@@ -1,0 +1,12 @@
+cortex_m_app external bsp
+gateway config=1
+gateway read status=1 busy=1
+gateway serial len=8 hex=0503006400028450
+gateway response status=1 busy=0
+gateway tcp len=13 hex=10010000000701030412345678
+gateway duplicate status=2 serial_ok=0 serial_err=2 tcp_len=13 tcp_match=1
+gateway reset busy=0 pending=0
+ota build len=30 crc=339497790
+ota feed ok=1 phase=2 received=14 total=14 flags=7 stored=14 payload_match=1 crc_match=1
+ota manifest ok=1 version=1 flags=7 crc_match=1 entries=2
+done
