@@ -124,7 +124,7 @@ static void gen_stmt(CG *g, Stmt *s) {
                 const char *cond = s->u.iff.let_kind == 1 ? "__fennec_m.ok" : "!__fennec_m.ok";
                 const char *acc = s->u.iff.let_kind == 1 ? "val" : "err";
                 fprintf(g->out, "    { __typeof__(%s) __fennec_m = %s;\n", v, v);
-                fprintf(g->out, "    if (%s) {\n", cond);
+                emit_cond(g, "    if ", cond, " {\n");
                 if (s->u.iff.let_bind) {
                     Type *rt = s->u.iff.let_expr->vtype;
                     Type *pt = s->u.iff.let_kind == 1 ? rt->elem : rt->err;
@@ -141,7 +141,7 @@ static void gen_stmt(CG *g, Stmt *s) {
                 break;
             }
             char *cond = gen_expr(g, s->u.iff.cond);
-            fprintf(g->out, "    if (%s) {\n", cond);
+            emit_cond(g, "    if ", cond, " {\n");
             for (int i = 0; i < s->u.iff.then_n; i++) gen_stmt(g, s->u.iff.then_body[i]);
             fprintf(g->out, "    }");
             if (s->u.iff.else_n) {
@@ -171,7 +171,7 @@ static void gen_stmt(CG *g, Stmt *s) {
                 break;
             }
             char *cond = gen_expr(g, s->u.wh.cond);
-            fprintf(g->out, "    while (%s) {\n", cond);
+            emit_cond(g, "    while ", cond, " {\n");
             for (int i = 0; i < s->u.wh.n; i++) gen_stmt(g, s->u.wh.body[i]);
             fprintf(g->out, "    }\n");
             break;
@@ -248,7 +248,7 @@ static void gen_stmt(CG *g, Stmt *s) {
                         MatchArm *arm = &s->u.match.arms[i];
                         if (arm->guard) {
                             char *gv = gen_expr(g, arm->guard);
-                            fprintf(g->out, "    if (%s) {\n", gv);
+                            emit_cond(g, "    if ", gv, " {\n");
                         } else {
                             fprintf(g->out, "    {\n");
                         }
@@ -264,7 +264,7 @@ static void gen_stmt(CG *g, Stmt *s) {
                     if (arm->is_wild) {
                         if (arm->guard) {
                             char *gv = gen_expr(g, arm->guard);
-                            fprintf(g->out, "    if (%s) {\n", gv);
+                            emit_cond(g, "    if ", gv, " {\n");
                         } else {
                             fprintf(g->out, "    {\n");
                         }
@@ -276,7 +276,7 @@ static void gen_stmt(CG *g, Stmt *s) {
                                            ? "__fennec_m.ok"
                                            : "!__fennec_m.ok";
                     const char *acc = arm->result_kind == 1 ? "val" : "err";
-                    fprintf(g->out, "    if (%s) {\n", cond);
+                    emit_cond(g, "    if ", cond, " {\n");
                     if (arm->bind) {
                         Type *rt = s->u.match.subject->vtype;
                         Type *pt = arm->result_kind == 1 ? rt->elem : rt->err;
@@ -284,7 +284,7 @@ static void gen_stmt(CG *g, Stmt *s) {
                     }
                     if (arm->guard) {
                         char *gv = gen_expr(g, arm->guard);
-                        fprintf(g->out, "        if (%s) {\n", gv);
+                        emit_cond(g, "        if ", gv, " {\n");
                         for (int j = 0; j < arm->nbody; j++) gen_stmt(g, arm->body[j]);
                         fprintf(g->out, "        goto __fennec_mend_%d;\n", lbl);
                         fprintf(g->out, "        }\n");
@@ -310,7 +310,7 @@ static void gen_stmt(CG *g, Stmt *s) {
                         MatchArm *arm = &s->u.match.arms[i];
                         if (arm->guard) {
                             char *gv = gen_expr(g, arm->guard);
-                            fprintf(g->out, "    if (%s) {\n", gv);
+                            emit_cond(g, "    if ", gv, " {\n");
                         } else {
                             fprintf(g->out, "    {\n");
                         }
@@ -326,7 +326,7 @@ static void gen_stmt(CG *g, Stmt *s) {
                     if (arm->is_wild) {
                         if (arm->guard) {
                             char *gv = gen_expr(g, arm->guard);
-                            fprintf(g->out, "    if (%s) {\n", gv);
+                            emit_cond(g, "    if ", gv, " {\n");
                         } else {
                             fprintf(g->out, "    {\n");
                         }
@@ -348,9 +348,9 @@ static void gen_stmt(CG *g, Stmt *s) {
                     }
                     if (arm->guard) {
                         char *gv = gen_expr(g, arm->guard);
-                        fprintf(g->out, "    if (%s && (%s)) {\n", cond, gv);
+                        fprintf(g->out, "    if (%s && %s) {\n", cond, gv);
                     } else {
-                        fprintf(g->out, "    if (%s) {\n", cond);
+                        emit_cond(g, "    if ", cond, " {\n");
                     }
                     for (int j = 0; j < arm->nbody; j++) gen_stmt(g, arm->body[j]);
                     fprintf(g->out, "    goto __fennec_mend_%d;\n", lbl);

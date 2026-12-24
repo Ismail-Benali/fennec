@@ -40,6 +40,38 @@ typedef struct {
     int rt_math, rt_rand;
 } CG;
 
+static int cond_has_outer_parens(const char *s) {
+    size_t n = strlen(s);
+    if (n < 2 || s[0] != '(' || s[n - 1] != ')') return 0;
+    int depth = 0;
+    char quote = 0;
+    for (size_t i = 0; i < n; i++) {
+        char c = s[i];
+        if (quote) {
+            if (c == '\\' && i + 1 < n) i++;
+            else if (c == quote) quote = 0;
+            continue;
+        }
+        if (c == '"' || c == '\'') {
+            quote = c;
+        } else if (c == '(') {
+            depth++;
+        } else if (c == ')') {
+            depth--;
+            if (depth == 0 && i != n - 1) return 0;
+            if (depth < 0) return 0;
+        }
+    }
+    return depth == 0;
+}
+
+static void emit_cond(CG *g, const char *prefix, const char *cond, const char *suffix) {
+    if (cond_has_outer_parens(cond))
+        fprintf(g->out, "%s%s%s", prefix, cond, suffix);
+    else
+        fprintf(g->out, "%s(%s)%s", prefix, cond, suffix);
+}
+
 /* ------------------------------------------------------------------ */
 /* C type names                                                        */
 /* ------------------------------------------------------------------ */
