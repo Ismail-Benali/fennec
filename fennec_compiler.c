@@ -78,6 +78,14 @@ static const char *diag_source_for(const char *name) {
     return NULL;
 }
 
+static const char *default_cc_name(void) {
+    const char *cc = getenv("FENNEC_CC");
+    if (cc && cc[0]) return cc;
+    cc = getenv("CC");
+    if (cc && cc[0]) return cc;
+    return "gcc";
+}
+
 static void diag_print_excerpt(const char *filename, int line, int col) {
     const char *src = diag_source_for(filename);
     if (!src || line <= 0) return;
@@ -426,8 +434,9 @@ static void usage(const char *argv0) {
             "       %s cross <input.fnc> --target <cortex-m3|riscv32> [-o out.elf] [--cc compiler]\n"
             "       %s build [fennec.toml]\n"
             "       %s check <input.fnc> [more.fnc ...]\n"
-            "       %s run <input.fnc> [args...]\n"
-            "       %s test [tests-dir]\n", argv0, argv0, argv0, argv0, argv0, argv0, argv0);
+            "       %s ffi <input.fnc> [more.fnc ...] [--strict]\n"
+            "       %s run [--cc compiler] <input.fnc> [args...]\n"
+            "       %s test [tests-dir]\n", argv0, argv0, argv0, argv0, argv0, argv0, argv0, argv0);
 }
 
 static char *find_executable(const char *name) {
@@ -511,7 +520,23 @@ static int run_program(const char *exe, int argc, char **argv, int first) {
 
 static int cmd_run(int argc, char **argv) {
     if (argc < 3) { usage(argv[0]); return 2; }
-    const char *input = argv[2];
+    int argi = 2;
+    const char *ccname = NULL;
+    while (argi < argc && argv[argi][0] == '-') {
+        if (!strcmp(argv[argi], "--cc")) {
+            if (argi + 1 >= argc) {
+                fprintf(stderr, "fennec: --cc needs a compiler name\n");
+                return 2;
+            }
+            ccname = argv[argi + 1];
+            argi += 2;
+        } else {
+            fprintf(stderr, "fennec: unknown option '%s'\n", argv[argi]);
+            return 2;
+        }
+    }
+    if (argi >= argc) { usage(argv[0]); return 2; }
+    const char *input = argv[argi];
     char *one = (char *)input;
     char *c = default_output(input);
 #ifdef _WIN32
@@ -523,9 +548,10 @@ static int cmd_run(int argc, char **argv) {
     fennec_semantic(prog, input);
     fennec_generate(prog, c, input);
 
-    char *gcc = find_executable("gcc");
+    const char *ccn = ccname ? ccname : default_cc_name();
+    char *gcc = find_executable(ccn);
     if (!gcc) {
-        fprintf(stderr, "fennec: gcc not found in PATH\n");
+        fprintf(stderr, "fennec: C compiler '%s' not found\n", ccn);
         return 1;
     }
     char cmd[4096];
@@ -535,7 +561,7 @@ static int cmd_run(int argc, char **argv) {
         fprintf(stderr, "fennec: C compilation failed\n");
         return 1;
     }
-    return run_program(exe, argc, argv, 3);
+    return run_program(exe, argc, argv, argi + 1);
 }
 
 static int cmd_test(int argc, char **argv) {
@@ -612,7 +638,7 @@ static int cmd_build(int argc, char **argv) {
         return 0;
     }
 
-    if (!ccname) ccname = xstrdup("gcc");
+    if (!ccname) ccname = xstrdup(default_cc_name());
     char *cc = find_executable(ccname);
     if (!cc) {
         fprintf(stderr, "fennec: C compiler '%s' not found\n", ccname);
@@ -728,9 +754,10 @@ static int cmd_lib(int argc, char **argv) {
     fennec_generate_opts(prog, cpath, inputs[0], gopts);
     fennec_generate_header_opts(prog, hpath, inputs[0], gopts);
 
-    char *cc = find_executable(ccname ? ccname : "gcc");
+    const char *ccn = ccname ? ccname : default_cc_name();
+    char *cc = find_executable(ccn);
     if (!cc) {
-        fprintf(stderr, "fennec: C compiler '%s' not found\n", ccname ? ccname : "gcc");
+        fprintf(stderr, "fennec: C compiler '%s' not found\n", ccn);
         return 1;
     }
     char *ar = find_executable(arname ? arname : "ar");
@@ -872,6 +899,154 @@ static int cmd_cross(int argc, char **argv) {
     return 0;
 }
 
+enum {
+    FFI_VARIADIC = 1u << 0,
+    FFI_STRING = 1u << 1,
+    FFI_SLICE = 1u << 2,
+    FFI_PTR = 1u << 3,
+    FFI_STRUCT = 1u << 4,
+    FFI_FNPTR = 1u << 5,
+    FFI_RESULT = 1u << 6,
+    FFI_ARRAY = 1u << 7,
+    FFI_REF = 1u << 8
+};
+
+static unsigned ffi_type_flags(Type *t) {
+    if (!t) return 0;
+    switch (t->kind) {
+    case TY_STRING: return FFI_STRING;
+    case TY_SLICE: return FFI_SLICE | ffi_type_flags(t->elem);
+    case TY_PTR: return (t->ref_kind ? FFI_REF : FFI_PTR) | ffi_type_flags(t->elem);
+    case TY_STRUCT: return FFI_STRUCT;
+    case TY_RESULT: return FFI_RESULT | ffi_type_flags(t->elem) | ffi_type_flags(t->err);
+    case TY_ARRAY: return FFI_ARRAY | ffi_type_flags(t->elem);
+    case TY_FN: {
+        unsigned fl = FFI_FNPTR;
+        for (int i = 0; i < t->nparams; i++) fl |= ffi_type_flags(t->params[i]);
+        return fl | ffi_type_flags(t->ret);
+    }
+    default: return 0;
+    }
+}
+
+static void ffi_risk_text(unsigned flags, char *out, size_t cap) {
+    static const struct { unsigned bit; const char *name; } names[] = {
+        { FFI_VARIADIC, "variadic" }, { FFI_STRING, "string" },
+        { FFI_SLICE, "slice" }, { FFI_PTR, "ptr" }, { FFI_STRUCT, "struct" },
+        { FFI_FNPTR, "fnptr" }, { FFI_RESULT, "result" },
+        { FFI_ARRAY, "array" }, { FFI_REF, "ref" }
+    };
+    if (!flags) { snprintf(out, cap, "-"); return; }
+    size_t off = 0;
+    out[0] = '\0';
+    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+        if (!(flags & names[i].bit)) continue;
+        int n = snprintf(out + off, cap - off, "%s%s", off ? "," : "", names[i].name);
+        if (n > 0 && (size_t)n < cap - off) off += (size_t)n;
+        else break;
+    }
+}
+
+static void ffi_signature(Function *f, char *out, size_t cap) {
+    const char *rn = type_display(f->ret ? f->ret : type_void());
+    char *retname = xstrdup(rn);
+    int off = snprintf(out, cap, "%s %s(", retname, f->name);
+    free(retname);
+    for (int i = 0; i < f->nparams; i++) {
+        const char *tn = type_display(f->params[i].type);
+        char *tname = xstrdup(tn);
+        int n = snprintf(out + off, cap - (size_t)off, "%s%s %s",
+                         i ? ", " : "", tname, f->params[i].name ? f->params[i].name : "_");
+        free(tname);
+        if (n < 0 || (size_t)n >= cap - (size_t)off) return;
+        off += n;
+    }
+    if (f->is_variadic) {
+        int n = snprintf(out + off, cap - (size_t)off, "%s...", f->nparams ? ", " : "");
+        if (n < 0 || (size_t)n >= cap - (size_t)off) return;
+        off += n;
+    }
+    snprintf(out + off, cap - (size_t)off, ")");
+}
+
+static int cmd_ffi(int argc, char **argv) {
+    char **inputs = (char **)xmalloc(sizeof(char *) * (size_t)argc);
+    int ninput = 0, strict = 0;
+    for (int i = 2; i < argc; i++) {
+        if (!strcmp(argv[i], "--strict")) {
+            strict = 1;
+        } else if (argv[i][0] == '-') {
+            fprintf(stderr, "fennec: unknown option '%s'\n", argv[i]);
+            return 2;
+        } else {
+            inputs[ninput++] = argv[i];
+        }
+    }
+    if (ninput == 0) { usage(argv[0]); return 2; }
+
+    Program *prog = compile_inputs(inputs, ninput);
+    int has_main = 0;
+    for (int i = 0; i < prog->nfuncs; i++)
+        if (prog->funcs[i]->is_main) has_main = 1;
+    if (has_main) fennec_semantic(prog, inputs[0]);
+    else fennec_semantic_lib(prog, inputs[0]);
+
+    int nextern = 0, nexport = 0, nstructs = 0, nrisky = 0;
+    for (int i = 0; i < prog->nfuncs; i++) {
+        Function *f = prog->funcs[i];
+        if (f->is_main) continue;
+        char sig[4096];
+        ffi_signature(f, sig, sizeof(sig));
+        unsigned flags = 0;
+        for (int j = 0; j < f->nparams; j++) flags |= ffi_type_flags(f->params[j].type);
+        flags |= ffi_type_flags(f->ret);
+        if (f->is_variadic) flags |= FFI_VARIADIC;
+        if (flags) nrisky++;
+        if (f->is_extern) nextern++; else nexport++;
+        char risk[128];
+        ffi_risk_text(flags, risk, sizeof(risk));
+        const char *mod = f->filename ? f->filename : inputs[0];
+        if (f->is_extern)
+            printf("ffi func kind=extern name=%s module=%s line=%d signature=%s risk=%s\n",
+                   f->name, mod, f->line, sig, risk);
+        else
+            printf("ffi func kind=export name=%s module=%s line=%d signature=%s risk=%s\n",
+                   f->name, mod, f->line, sig, risk);
+    }
+    for (int i = 0; i < prog->nstructs; i++) {
+        StructDef *sd = prog->structs[i];
+        unsigned flags = 0;
+        char fields[4096];
+        size_t off = 0;
+        fields[0] = '\0';
+        for (int j = 0; j < sd->nfields; j++) {
+            unsigned fl = ffi_type_flags(sd->fields[j].type);
+            flags |= fl;
+            const char *tn = type_display(sd->fields[j].type);
+            char *tname = xstrdup(tn);
+            int n = snprintf(fields + off, sizeof(fields) - off, "%s%s:%s",
+                             j ? "," : "", sd->fields[j].name, tname);
+            free(tname);
+            if (n < 0 || (size_t)n >= sizeof(fields) - off) break;
+            off += (size_t)n;
+        }
+        if (flags) nrisky++;
+        nstructs++;
+        char risk[128];
+        ffi_risk_text(flags, risk, sizeof(risk));
+        const char *mod = inputs[0];
+        printf("ffi struct name=%s module=%s line=%d packed=%d fields=%s risk=%s\n",
+               sd->name, mod, sd->line, sd->is_packed ? 1 : 0, fields, risk);
+    }
+    printf("ffi summary extern=%d export=%d structs=%d risky=%d\n",
+           nextern, nexport, nstructs, nrisky);
+    if (strict && nrisky) {
+        fprintf(stderr, "fennec: ffi --strict rejected %d risky C ABI item(s)\n", nrisky);
+        return 1;
+    }
+    return 0;
+}
+
 static int cmd_check(int argc, char **argv) {
     char **inputs = (char **)xmalloc(sizeof(char *) * (size_t)argc);
     int ninput = 0;
@@ -900,6 +1075,8 @@ int main(int argc, char **argv) {
     }
     if (!strcmp(argv[1], "check"))
         return cmd_check(argc, argv);
+    if (!strcmp(argv[1], "ffi"))
+        return cmd_ffi(argc, argv);
     if (!strcmp(argv[1], "lib"))
         return cmd_lib(argc, argv);
     if (!strcmp(argv[1], "cross"))

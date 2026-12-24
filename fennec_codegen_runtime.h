@@ -58,7 +58,7 @@ static void gen_runtime_minimal(FILE *out, CG *g, RtNeeds *n, int freestanding,
     if (freestanding && n->rand) fputs("#define rand __fennec_rand\n", out);
 
     if (n->strlen)
-        fputs("static size_t __fennec_strlen(const char *s) { size_t n = 0; while (s[n]) n++; return n; }\n", out);
+        fputs("static size_t __fennec_strlen(const char *s) { size_t n = 0; if (!s) return 0; while (s[n]) n++; return n; }\n", out);
     if (n->strcmp)
         fputs("static int __fennec_strcmp(const char *a, const char *b) {\n"
               "    while (*a && *a == *b) { a++; b++; }\n"
@@ -233,7 +233,7 @@ static void gen_runtime_minimal(FILE *out, CG *g, RtNeeds *n, int freestanding,
               "    return r;\n"
               "}\n", out);
     if (g->rt_ord)
-        fputs("static int32_t __fennec_ord(const char *s) { return (int32_t)(unsigned char)s[0]; }\n", out);
+        fputs("static int32_t __fennec_ord(const char *s) { if (!s) __fennec_runtime_error(\"null string\", 0); return (int32_t)(unsigned char)s[0]; }\n", out);
     if (g->rt_chr)
         fputs("static char *__fennec_chr(int32_t c) {\n"
               "    char *r = (char *)__fennec_alloc(2); r[0] = (char)c; r[1] = 0; return r;\n"
@@ -384,12 +384,13 @@ static void gen_runtime_minimal(FILE *out, CG *g, RtNeeds *n, int freestanding,
                   "    if (!f) return out;\n"
                   "    if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return out; }\n"
                   "    long sz = ftell(f);\n"
-                  "    if (sz < 0) { fclose(f); return out; }\n"
+                  "    if (sz < 0 || (unsigned long)sz > 2147483647UL) { fclose(f); return out; }\n"
                   "    rewind(f);\n"
                   "    uint8_t *buf = (uint8_t *)malloc((size_t)sz + 1);\n"
                   "    if (!buf) { fclose(f); return out; }\n"
                   "    size_t got = fread(buf, 1, (size_t)sz, f);\n"
                   "    fclose(f);\n"
+                  "    if (got > 2147483647UL) { free(buf); return out; }\n"
                   "    out.data = buf; out.len = (int32_t)got;\n"
                   "    return out;\n"
                   "}\n", out);
@@ -399,9 +400,10 @@ static void gen_runtime_minimal(FILE *out, CG *g, RtNeeds *n, int freestanding,
             fputs("__attribute__((unused)) static bool __fennec_write_bytes(const char *path, F_slice data) { (void)path; (void)data; return false; }\n", out);
         else
             fputs("__attribute__((unused)) static bool __fennec_write_bytes(const char *path, F_slice data) {\n"
+                  "    if (data.len < 0 || (data.data == NULL && data.len > 0)) return false;\n"
                   "    FILE *f = fopen(path, \"wb\");\n"
                   "    if (!f) return false;\n"
-                  "    size_t n = data.data ? (size_t)data.len : 0;\n"
+                  "    size_t n = (size_t)data.len;\n"
                   "    bool ok = (n == 0) || fwrite(data.data, 1, n, f) == n;\n"
                   "    fclose(f);\n"
                   "    return ok;\n"
@@ -450,7 +452,8 @@ static void gen_runtime_minimal(FILE *out, CG *g, RtNeeds *n, int freestanding,
           "        __fennec_runtime_error(\"integer overflow\", ln); __fr; })\n"
           "#define __fennec_shl(a, b, ln) __extension__ ({ __typeof__(a) __fa = (a); __typeof__(b) __fb = (b); \\\n"
           "    if (__fb < 0 || (unsigned long long)__fb >= sizeof(__fa) * 8ULL) \\\n"
-          "        __fennec_runtime_error(\"shift out of range\", ln); __fa << __fb; })\n"
+          "        __fennec_runtime_error(\"shift out of range\", ln); \\\n"
+          "    (__typeof__(a))((unsigned long long)__fa << (unsigned)__fb); })\n"
           "#define __fennec_shr(a, b, ln) __extension__ ({ __typeof__(a) __fa = (a); __typeof__(b) __fb = (b); \\\n"
           "    if (__fb < 0 || (unsigned long long)__fb >= sizeof(__fa) * 8ULL) \\\n"
           "        __fennec_runtime_error(\"shift out of range\", ln); __fa >> __fb; })\n", out);
@@ -462,13 +465,17 @@ static void gen_runtime_minimal(FILE *out, CG *g, RtNeeds *n, int freestanding,
               "}\n", out);
     if (g->rt_slice_index)
         fputs("static void *__fennec_slice_index(F_slice s, int32_t i, size_t esz, int line) {\n"
+              "    if (s.len < 0 || (s.data == NULL && s.len > 0)) __fennec_runtime_error(\"invalid slice\", line);\n"
               "    if (i < 0 || i >= s.len) __fennec_runtime_error(\"index out of bounds\", line);\n"
+              "    if (esz && (size_t)i > ((size_t)-1) / esz) __fennec_runtime_error(\"slice offset overflow\", line);\n"
               "    return (char *)s.data + (size_t)i * esz;\n"
               "}\n", out);
     if (g->rt_slice_view)
         fputs("static F_slice __fennec_slice_view(F_slice s, int32_t lo, int32_t hi, size_t esz, int line) {\n"
+              "    if (s.len < 0 || (s.data == NULL && s.len > 0)) __fennec_runtime_error(\"invalid slice\", line);\n"
               "    if (lo < 0 || hi < lo || hi > s.len) __fennec_runtime_error(\"bad slice\", line);\n"
-              "    F_slice r; r.data = (char *)s.data + (size_t)lo * esz; r.len = hi - lo;\n"
+              "    if (esz && (size_t)lo > ((size_t)-1) / esz) __fennec_runtime_error(\"slice offset overflow\", line);\n"
+              "    F_slice r; r.data = (s.data == NULL) ? NULL : (char *)s.data + (size_t)lo * esz; r.len = hi - lo;\n"
               "    return r;\n"
               "}\n", out);
 
@@ -479,6 +486,8 @@ static void gen_runtime_minimal(FILE *out, CG *g, RtNeeds *n, int freestanding,
 static void gen_runtime(FILE *out) {
     fputs(
 "/* --- Fennec runtime --- */\n"
+"static size_t __fennec_strlen(const char *s) { size_t n = 0; if (!s) return 0; while (s[n]) n++; return n; }\n"
+"#define strlen __fennec_strlen\n"
 "typedef struct __fennec_mem_node { void *ptr; struct __fennec_mem_node *next; } __fennec_mem_node;\n"
 "static __fennec_mem_node *__fennec_mem_head = 0;\n"
 "static void *(*__fennec_alloc_raw)(uint64_t) = 0;\n"
@@ -580,19 +589,21 @@ static void gen_runtime(FILE *out) {
 "    if (!f) return out;\n"
 "    if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return out; }\n"
 "    long sz = ftell(f);\n"
-"    if (sz < 0) { fclose(f); return out; }\n"
+"    if (sz < 0 || (unsigned long)sz > 2147483647UL) { fclose(f); return out; }\n"
 "    rewind(f);\n"
 "    uint8_t *buf = (uint8_t *)malloc((size_t)sz + 1);\n"
 "    if (!buf) { fclose(f); return out; }\n"
 "    size_t got = fread(buf, 1, (size_t)sz, f);\n"
 "    fclose(f);\n"
+"    if (got > 2147483647UL) { free(buf); return out; }\n"
 "    out.data = buf; out.len = (int32_t)got;\n"
 "    return out;\n"
 "}\n"
 "static bool __fennec_write_bytes(const char *path, F_slice data) {\n"
+"    if (data.len < 0 || (data.data == NULL && data.len > 0)) return false;\n"
 "    FILE *f = fopen(path, \"wb\");\n"
 "    if (!f) return false;\n"
-"    size_t n = data.data ? (size_t)data.len : 0;\n"
+"    size_t n = (size_t)data.len;\n"
 "    bool ok = (n == 0) || fwrite(data.data, 1, n, f) == n;\n"
 "    fclose(f);\n"
 "    return ok;\n"
@@ -634,7 +645,8 @@ static void gen_runtime(FILE *out) {
 "        __fennec_runtime_error(\"integer overflow\", ln); __fr; })\n"
 "#define __fennec_shl(a, b, ln) __extension__ ({ __typeof__(a) __fa = (a); __typeof__(b) __fb = (b); \\\n"
 "    if (__fb < 0 || (unsigned long long)__fb >= sizeof(__fa) * 8ULL) \\\n"
-"        __fennec_runtime_error(\"shift out of range\", ln); __fa << __fb; })\n"
+"        __fennec_runtime_error(\"shift out of range\", ln); \\\n"
+"    (__typeof__(a))((unsigned long long)__fa << (unsigned)__fb); })\n"
 "#define __fennec_shr(a, b, ln) __extension__ ({ __typeof__(a) __fa = (a); __typeof__(b) __fb = (b); \\\n"
 "    if (__fb < 0 || (unsigned long long)__fb >= sizeof(__fa) * 8ULL) \\\n"
 "        __fennec_runtime_error(\"shift out of range\", ln); __fa >> __fb; })\n"
@@ -646,21 +658,25 @@ static void gen_runtime(FILE *out) {
 "    return i;\n"
 "}\n"
 "static void *__fennec_slice_index(F_slice s, int32_t i, size_t esz, int line) {\n"
+"    if (s.len < 0 || (s.data == NULL && s.len > 0)) __fennec_runtime_error(\"invalid slice\", line);\n"
 "    if (i < 0 || i >= s.len) {\n"
 "        fprintf(stderr, \"fennec: index %d out of bounds [0,%d) at line %d\\n\", (int)i, (int)s.len, line);\n"
 "        exit(1);\n"
 "    }\n"
+"    if (esz && (size_t)i > ((size_t)-1) / esz) __fennec_runtime_error(\"slice offset overflow\", line);\n"
 "    return (char *)s.data + (size_t)i * esz;\n"
 "}\n"
 "static F_slice __fennec_slice_view(F_slice s, int32_t lo, int32_t hi, size_t esz, int line) {\n"
+"    if (s.len < 0 || (s.data == NULL && s.len > 0)) __fennec_runtime_error(\"invalid slice\", line);\n"
 "    if (lo < 0 || hi < lo || hi > s.len) {\n"
 "        fprintf(stderr, \"fennec: bad slice [%d,%d) of length %d at line %d\\n\", (int)lo, (int)hi, (int)s.len, line);\n"
 "        exit(1);\n"
 "    }\n"
-"    F_slice r; r.data = (char *)s.data + (size_t)lo * esz; r.len = hi - lo;\n"
+"    if (esz && (size_t)lo > ((size_t)-1) / esz) __fennec_runtime_error(\"slice offset overflow\", line);\n"
+"    F_slice r; r.data = (s.data == NULL) ? NULL : (char *)s.data + (size_t)lo * esz; r.len = hi - lo;\n"
 "    return r;\n"
 "}\n"
-"static int32_t __fennec_ord(const char *s) { return (int32_t)(unsigned char)s[0]; }\n"
+"static int32_t __fennec_ord(const char *s) { if (!s) __fennec_runtime_error(\"null string\", 0); return (int32_t)(unsigned char)s[0]; }\n"
 "static char *__fennec_chr(int32_t c) {\n"
 "    char *r = (char *)__fennec_alloc(2); r[0] = (char)c; r[1] = 0; return r;\n"
 "}\n"

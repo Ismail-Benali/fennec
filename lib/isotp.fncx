@@ -1,0 +1,515 @@
+enum IsoTpError |>
+    BadState
+    BadFrame
+    BadLength
+    SequenceError
+    TooLarge
+    NoSpace
+    WaitFlow
+    FlowOverflow
+    BadFlow
+<|
+
+struct IsotpTx |>
+    total_len: u32
+    offset: u32
+    next_sn: i32
+    state: i32
+    block_size: u32
+    block_remaining: u32
+    stmin: u8
+    pad: u8
+    frame_len: i32
+<|
+
+struct IsotpRx |>
+    state: i32
+    total_len: u32
+    received: u32
+    next_sn: i32
+<|
+
+struct IsotpFcTx |>
+    block_size: u8
+    stmin: u8
+    block_remaining: u32
+    pending: i32
+    sent: u32
+<|
+
+func isotp_dlc_valid(i32 n) -> i32 |>
+    if n == 8 || n == 12 || n == 16 || n == 20 || n == 24 || n == 32 || n == 48 || n == 64 |>
+        return 1
+    <|
+    return 0
+<|
+
+func isotp_stmin_us(u8 stmin) -> u32 |>
+    let s: u32 = stmin as u32
+    if s <= (127 as u32) |> return s * (1000 as u32) <|
+    if s >= (241 as u32) && s <= (249 as u32) |>
+        return (s - (240 as u32)) * (100 as u32)
+    <|
+    return 127000 as u32
+<|
+
+func isotp_tx_new(u32 total_len, u8 pad) -> Result<IsotpTx, IsoTpError> |>
+    if total_len == (0 as u32) |> return Err(IsoTpError.BadLength) <|
+    if total_len > (4095 as u32) |> return Err(IsoTpError.TooLarge) <|
+    return Ok(IsotpTx{
+        total_len: total_len,
+        offset: 0 as u32,
+        next_sn: 0,
+        state: 0,
+        block_size: 0 as u32,
+        block_remaining: 0 as u32,
+        stmin: 0 as u8,
+        pad: pad,
+        frame_len: 8
+    })
+<|
+
+func isotp_tx_new_fd(u32 total_len, u8 pad, i32 frame_len) -> Result<IsotpTx, IsoTpError> |>
+    if total_len == (0 as u32) |> return Err(IsoTpError.BadLength) <|
+    if isotp_dlc_valid(frame_len) == 0 |> return Err(IsoTpError.BadFrame) <|
+    return Ok(IsotpTx{
+        total_len: total_len,
+        offset: 0 as u32,
+        next_sn: 0,
+        state: 0,
+        block_size: 0 as u32,
+        block_remaining: 0 as u32,
+        stmin: 0 as u8,
+        pad: pad,
+        frame_len: frame_len
+    })
+<|
+
+func isotp_tx_state(ptr<IsotpTx> tx) -> i32 |>
+    unsafe |> return tx.state <|
+<|
+
+func isotp_tx_total_len(ptr<IsotpTx> tx) -> u32 |>
+    unsafe |> return tx.total_len <|
+<|
+
+func isotp_tx_offset(ptr<IsotpTx> tx) -> u32 |>
+    unsafe |> return tx.offset <|
+<|
+
+func isotp_tx_next_sn(ptr<IsotpTx> tx) -> i32 |>
+    unsafe |> return tx.next_sn <|
+<|
+
+func isotp_tx_block_size(ptr<IsotpTx> tx) -> u32 |>
+    unsafe |> return tx.block_size <|
+<|
+
+func isotp_tx_block_remaining(ptr<IsotpTx> tx) -> u32 |>
+    unsafe |> return tx.block_remaining <|
+<|
+
+func isotp_tx_stmin(ptr<IsotpTx> tx) -> u8 |>
+    unsafe |> return tx.stmin <|
+<|
+
+func isotp_tx_stmin_us(ptr<IsotpTx> tx) -> u32 |>
+    unsafe |> return isotp_stmin_us(tx.stmin) <|
+<|
+
+func isotp_tx_frame_len(ptr<IsotpTx> tx) -> i32 |>
+    unsafe |> return tx.frame_len <|
+<|
+
+func isotp_tx_next(ptr<IsotpTx> tx, slice<u8> payload, slice<u8> out) -> Result<i32, IsoTpError> |>
+    unsafe |>
+        let st: i32 = tx.state
+        if st == 3 || st == 4 |> return Err(IsoTpError.BadState) <|
+        let flen: i32 = tx.frame_len
+        if len(out) < flen |> return Err(IsoTpError.NoSpace) <|
+        let plen: u32 = len(payload) as u32
+        if plen < tx.total_len |> return Err(IsoTpError.BadLength) <|
+        if st == 1 |> return Err(IsoTpError.WaitFlow) <|
+        if st == 0 |>
+            let total: u32 = tx.total_len
+            if total <= (7 as u32) |>
+                let n: i32 = total as i32
+                out[0] = n as u8
+                let i: i32 = 0
+                while i < n |>
+                    out[1 + i] = payload[i]
+                    i = i + 1
+                <|
+                while i < flen - 1 |>
+                    out[1 + i] = tx.pad
+                    i = i + 1
+                <|
+                tx.offset = total
+                tx.state = 3
+                return Ok(2)
+            <|
+            if total <= (4095 as u32) && total <= ((flen - 2) as u32) |>
+                out[0] = 0 as u8
+                out[1] = total as u8
+                let i: i32 = 0
+                while i < (total as i32) |>
+                    out[2 + i] = payload[i]
+                    i = i + 1
+                <|
+                while i < flen - 2 |>
+                    out[2 + i] = tx.pad
+                    i = i + 1
+                <|
+                tx.offset = total
+                tx.state = 3
+                return Ok(2)
+            <|
+            if total <= (4095 as u32) |>
+                out[0] = (16 | (((total >> 8) & (15 as u32)) as i32)) as u8
+                out[1] = (total & (255 as u32)) as u8
+                let n: i32 = flen - 2
+                let i: i32 = 0
+                while i < n |>
+                    out[2 + i] = payload[i]
+                    i = i + 1
+                <|
+                tx.offset = n as u32
+                tx.next_sn = 1
+                tx.state = 1
+                return Ok(1)
+            <|
+            out[0] = 16 as u8
+            out[1] = 0 as u8
+            out[2] = ((total >> 24) & (255 as u32)) as u8
+            out[3] = ((total >> 16) & (255 as u32)) as u8
+            out[4] = ((total >> 8) & (255 as u32)) as u8
+            out[5] = (total & (255 as u32)) as u8
+            let n: i32 = flen - 6
+            let i: i32 = 0
+            while i < n |>
+                out[6 + i] = payload[i]
+                i = i + 1
+            <|
+            tx.offset = n as u32
+            tx.next_sn = 1
+            tx.state = 1
+            return Ok(1)
+        <|
+        let total: u32 = tx.total_len
+        let off: u32 = tx.offset
+        if off >= total |>
+            tx.state = 4
+            return Err(IsoTpError.BadState)
+        <|
+        let rem: u32 = total - off
+        let maxn: i32 = flen - 1
+        let n: i32 = maxn
+        if rem < (maxn as u32) |> n = rem as i32 <|
+        out[0] = (32 | (tx.next_sn & 15)) as u8
+        let i: i32 = 0
+        while i < n |>
+            out[1 + i] = payload[(off as i32) + i]
+            i = i + 1
+        <|
+        while i < maxn |>
+            out[1 + i] = tx.pad
+            i = i + 1
+        <|
+        tx.offset = off + (n as u32)
+        tx.next_sn = (tx.next_sn + 1) & 15
+        let had_block: i32 = 0
+        if tx.block_remaining > (0 as u32) |>
+            had_block = 1
+            tx.block_remaining = tx.block_remaining - (1 as u32)
+        <|
+        if tx.offset >= total |>
+            tx.state = 3
+            return Ok(2)
+        <|
+        if had_block != 0 && tx.block_remaining == (0 as u32) |>
+            tx.state = 1
+        <|
+        return Ok(1)
+    <|
+<|
+
+func isotp_tx_flow(ptr<IsotpTx> tx, slice<u8> fc) -> Result<i32, IsoTpError> |>
+    unsafe |>
+        if tx.state != 1 |> return Err(IsoTpError.BadState) <|
+        if len(fc) != 8 |>
+            tx.state = 4
+            return Err(IsoTpError.BadFlow)
+        <|
+        if (fc[0] & 0xF0) != 0x30 |>
+            tx.state = 4
+            return Err(IsoTpError.BadFlow)
+        <|
+        let status: i32 = (fc[0] & 15) as i32
+        if status == 1 |> return Ok(0) <|
+        if status == 2 |>
+            tx.state = 4
+            return Err(IsoTpError.FlowOverflow)
+        <|
+        if status != 0 |>
+            tx.state = 4
+            return Err(IsoTpError.BadFlow)
+        <|
+        tx.block_size = fc[1] as u32
+        tx.block_remaining = fc[1] as u32
+        tx.stmin = fc[2]
+        tx.state = 2
+        return Ok(1)
+    <|
+<|
+
+func isotp_rx_new() -> IsotpRx |>
+    return IsotpRx{
+        state: 0,
+        total_len: 0 as u32,
+        received: 0 as u32,
+        next_sn: 0
+    }
+<|
+
+func isotp_rx_reset(ptr<IsotpRx> rx) -> void |>
+    unsafe |>
+        rx.state = 0
+        rx.total_len = 0 as u32
+        rx.received = 0 as u32
+        rx.next_sn = 0
+    <|
+<|
+
+func isotp_rx_state(ptr<IsotpRx> rx) -> i32 |>
+    unsafe |> return rx.state <|
+<|
+
+func isotp_rx_total_len(ptr<IsotpRx> rx) -> u32 |>
+    unsafe |> return rx.total_len <|
+<|
+
+func isotp_rx_received(ptr<IsotpRx> rx) -> u32 |>
+    unsafe |> return rx.received <|
+<|
+
+func isotp_rx_next_sn(ptr<IsotpRx> rx) -> i32 |>
+    unsafe |> return rx.next_sn <|
+<|
+
+func isotp_rx_feed(ptr<IsotpRx> rx, slice<u8> frame, slice<u8> out) -> Result<i32, IsoTpError> |>
+    unsafe |>
+        let st: i32 = rx.state
+        if st == 2 || st == 3 |> return Err(IsoTpError.BadState) <|
+        let flen: i32 = len(frame)
+        if flen < 8 || flen > 64 || isotp_dlc_valid(flen) == 0 |>
+            if st == 1 |> rx.state = 3 <|
+            return Err(IsoTpError.BadFrame)
+        <|
+        let hi: i32 = (frame[0] >> 4) as i32
+        let low: i32 = (frame[0] & 15) as i32
+        if st == 0 |>
+            if hi == 0 |>
+                if low == 0 |>
+                    let total: i32 = frame[1] as i32
+                    if total < 8 || total > 62 |> return Err(IsoTpError.BadLength) <|
+                    if total + 2 > flen |> return Err(IsoTpError.BadLength) <|
+                    if len(out) < total |> return Err(IsoTpError.NoSpace) <|
+                    let i: i32 = 0
+                    while i < total |>
+                        out[i] = frame[2 + i]
+                        i = i + 1
+                    <|
+                    rx.total_len = total as u32
+                    rx.received = total as u32
+                    rx.state = 2
+                    return Ok(2)
+                <|
+                if low < 1 || low > 7 |> return Err(IsoTpError.BadLength) <|
+                if len(out) < low |> return Err(IsoTpError.NoSpace) <|
+                let i: i32 = 0
+                while i < low |>
+                    out[i] = frame[1 + i]
+                    i = i + 1
+                <|
+                rx.total_len = low as u32
+                rx.received = low as u32
+                rx.state = 2
+                return Ok(2)
+            <|
+            if hi == 1 |>
+                if low == 0 && frame[1] == 0 |>
+                    let b2: u32 = frame[2] as u32
+                    let b3: u32 = frame[3] as u32
+                    let b4: u32 = frame[4] as u32
+                    let b5: u32 = frame[5] as u32
+                    let total32: u32 = (b2 << 24) | (b3 << 16) | (b4 << 8) | b5
+                    if total32 <= (4095 as u32) |> return Err(IsoTpError.BadLength) <|
+                    if total32 > (len(out) as u32) |> return Err(IsoTpError.NoSpace) <|
+                    let n: i32 = flen - 6
+                    let i: i32 = 0
+                    while i < n |>
+                        out[i] = frame[6 + i]
+                        i = i + 1
+                    <|
+                    rx.total_len = total32
+                    rx.received = n as u32
+                    rx.next_sn = 1
+                    rx.state = 1
+                    return Ok(1)
+                <|
+                let total: i32 = (low << 8) | (frame[1] as i32)
+                if total < 8 || total > 4095 |> return Err(IsoTpError.BadLength) <|
+                let data: i32 = flen - 2
+                if total <= data |> return Err(IsoTpError.BadLength) <|
+                if len(out) < total |> return Err(IsoTpError.NoSpace) <|
+                let i: i32 = 0
+                while i < data |>
+                    out[i] = frame[2 + i]
+                    i = i + 1
+                <|
+                rx.total_len = total as u32
+                rx.received = data as u32
+                rx.next_sn = 1
+                rx.state = 1
+                return Ok(1)
+            <|
+            return Err(IsoTpError.BadFrame)
+        <|
+        if hi != 2 |>
+            rx.state = 3
+            return Err(IsoTpError.BadFrame)
+        <|
+        if low != rx.next_sn |>
+            rx.state = 3
+            return Err(IsoTpError.SequenceError)
+        <|
+        if rx.total_len > (len(out) as u32) |>
+            rx.state = 3
+            return Err(IsoTpError.NoSpace)
+        <|
+        let total: u32 = rx.total_len
+        let got: u32 = rx.received
+        if got >= total |>
+            rx.state = 3
+            return Err(IsoTpError.BadState)
+        <|
+        let rem: u32 = total - got
+        let maxn: i32 = flen - 1
+        let n: i32 = maxn
+        if rem < (maxn as u32) |> n = rem as i32 <|
+        let i: i32 = 0
+        while i < n |>
+            out[(got as i32) + i] = frame[1 + i]
+            i = i + 1
+        <|
+        rx.received = got + (n as u32)
+        rx.next_sn = (rx.next_sn + 1) & 15
+        if rx.received >= total |>
+            rx.state = 2
+            return Ok(2)
+        <|
+        return Ok(1)
+    <|
+<|
+
+func isotp_fc_build(slice<u8> out, i32 status, u8 block_size, u8 stmin, u8 pad) -> Result<i32, IsoTpError> |>
+    if len(out) < 8 |> return Err(IsoTpError.NoSpace) <|
+    if status < 0 || status > 2 |> return Err(IsoTpError.BadFlow) <|
+    out[0] = (48 | status) as u8
+    out[1] = block_size
+    out[2] = stmin
+    let i: i32 = 3
+    while i < 8 |>
+        out[i] = pad
+        i = i + 1
+    <|
+    return Ok(8)
+<|
+
+func isotp_fc_tx_new(u8 block_size, u8 stmin) -> IsotpFcTx |>
+    return IsotpFcTx{
+        block_size: block_size,
+        stmin: stmin,
+        block_remaining: 0 as u32,
+        pending: 0,
+        sent: 0 as u32
+    }
+<|
+
+func isotp_fc_tx_pending(ptr<IsotpFcTx> f) -> i32 |>
+    unsafe |> return f.pending <|
+<|
+
+func isotp_fc_tx_block_remaining(ptr<IsotpFcTx> f) -> u32 |>
+    unsafe |> return f.block_remaining <|
+<|
+
+func isotp_fc_tx_sent(ptr<IsotpFcTx> f) -> u32 |>
+    unsafe |> return f.sent <|
+<|
+
+func isotp_fc_tx_stmin_us(ptr<IsotpFcTx> f) -> u32 |>
+    unsafe |> return isotp_stmin_us(f.stmin) <|
+<|
+
+func isotp_fc_tx_reset(ptr<IsotpFcTx> f) -> void |>
+    unsafe |>
+        f.block_remaining = 0 as u32
+        f.pending = 0
+    <|
+<|
+
+func isotp_fc_tx_on_ff(ptr<IsotpFcTx> f) -> void |>
+    unsafe |>
+        f.block_remaining = f.block_size as u32
+        f.pending = 1
+    <|
+<|
+
+func isotp_fc_tx_on_cf(ptr<IsotpFcTx> f, i32 complete) -> void |>
+    unsafe |>
+        if complete != 0 |>
+            f.pending = 0
+            f.block_remaining = 0 as u32
+        <|
+        if complete == 0 |>
+            if f.block_size == (0 as u8) |>
+                f.pending = 0
+            <|
+            if f.block_size != (0 as u8) && f.pending == 0 && f.block_remaining > (0 as u32) |>
+                f.block_remaining = f.block_remaining - (1 as u32)
+                if f.block_remaining == (0 as u32) |>
+                    f.pending = 1
+                    f.block_remaining = f.block_size as u32
+                <|
+            <|
+        <|
+    <|
+<|
+
+func isotp_fc_tx_take(ptr<IsotpFcTx> f, slice<u8> out, u8 pad) -> Result<i32, IsoTpError> |>
+    unsafe |>
+        if f.pending == 0 |> return Ok(0) <|
+        let r: Result<i32, IsoTpError> = isotp_fc_build(out, 0, f.block_size, f.stmin, pad)
+        if !r.ok |> return Err(r.err) <|
+        f.pending = 0
+        f.sent = f.sent + (1 as u32)
+        return Ok(1)
+    <|
+<|
+
+func isotp_fc_tx_wait(slice<u8> out, u8 pad) -> Result<i32, IsoTpError> |>
+    let r: Result<i32, IsoTpError> = isotp_fc_build(out, 1, 0 as u8, 0 as u8, pad)
+    if !r.ok |> return Err(r.err) <|
+    return Ok(1)
+<|
+
+func isotp_fc_tx_overflow(ptr<IsotpFcTx> f, slice<u8> out, u8 pad) -> Result<i32, IsoTpError> |>
+    unsafe |>
+        let r: Result<i32, IsoTpError> = isotp_fc_build(out, 2, 0 as u8, 0 as u8, pad)
+        if !r.ok |> return Err(r.err) <|
+        f.pending = 0
+        f.block_remaining = 0 as u32
+        return Ok(1)
+    <|
+<|

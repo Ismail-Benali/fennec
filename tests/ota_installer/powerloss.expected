@@ -1,0 +1,11 @@
+powerloss factory ok=1 event=0 slot=0 ver=1 floor=1 trial=0
+powerloss begin_cuts points=61 safe=61
+powerloss bank_cuts points=109 safe=109
+powerloss trial ok=1 event=2 slot=1 state=3 ver=2 floor=1 mask=3 trial=1
+powerloss trial_meta_cuts points=61 old=60 new=1
+powerloss partial_marker ok=1 event=3 slot=0 ver=1 mask=1 trial=0
+powerloss rollback_cuts points=61 safe=61
+powerloss bad_trial ok=1 event=4 slot=0 ver=1 mask=1 trial=0
+powerloss confirm_cuts points=61 rolled_back=60 confirmed=1
+powerloss corrupt_active ok=1 event=3 slot=0 active=0 ver=1 floor=1 mask=3
+ota_powerloss checks=498 failures=0

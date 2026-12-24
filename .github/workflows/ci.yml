@@ -35,6 +35,11 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           pwsh -NoProfile -File tests/negative.ps1
           exit $LASTEXITCODE
+      - name: Developer tools tests
+        shell: pwsh
+        run: |
+          python -m unittest discover -s tests/tools -p "test_*.py" -v
+          exit $LASTEXITCODE
 
   linux:
     runs-on: ubuntu-latest
@@ -53,6 +58,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           pwsh -NoProfile -File tests/negative.ps1
           exit $LASTEXITCODE
+      - name: Developer tools tests
+        run: |
+          python -m unittest discover -s tests/tools -p "test_*.py" -v
       - name: Gateway fuzz with ASan and UBSan
         run: |
           set -e
@@ -81,3 +89,98 @@ jobs:
           tr -d '\r' < tests/ota_updater/fuzz.expected > tests/build/sanitize_ota_updater/expected.txt
           tr -d '\r' < tests/build/sanitize_ota_updater/actual.raw > tests/build/sanitize_ota_updater/actual.txt
           diff -u tests/build/sanitize_ota_updater/expected.txt tests/build/sanitize_ota_updater/actual.txt
+      - name: ISO-TP fuzz with ASan and UBSan
+        run: |
+          set -e
+          mkdir -p tests/build/sanitize_isotp
+          ./fennec lib lib/isotp.fncx -o tests/build/sanitize_isotp/isotp.a --kernel
+          gcc -std=c11 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer \
+            -I tests/build/sanitize_isotp \
+            tests/build/sanitize_isotp/isotp.c tests/isotp/fuzz.c \
+            -o tests/build/sanitize_isotp/fuzz -lm
+          ASAN_OPTIONS=detect_leaks=0 UBSAN_OPTIONS=halt_on_error=1 \
+            tests/build/sanitize_isotp/fuzz > tests/build/sanitize_isotp/actual.raw
+          tr -d '\r' < tests/isotp/fuzz.expected > tests/build/sanitize_isotp/expected.txt
+          tr -d '\r' < tests/build/sanitize_isotp/actual.raw > tests/build/sanitize_isotp/actual.txt
+          diff -u tests/build/sanitize_isotp/expected.txt tests/build/sanitize_isotp/actual.txt
+      - name: OTA installer host with ASan and UBSan
+        run: |
+          set -e
+          mkdir -p tests/build/sanitize_ota_installer
+          ./fennec lib examples/ota_updater/updater.fncx -o tests/build/sanitize_ota_installer/updater.a --kernel
+          gcc -std=c11 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer \
+            -I tests/build/sanitize_ota_installer \
+            tests/build/sanitize_ota_installer/updater.c tests/ota_installer/host.c \
+            -o tests/build/sanitize_ota_installer/host -lm
+          ASAN_OPTIONS=detect_leaks=0 UBSAN_OPTIONS=halt_on_error=1 \
+            tests/build/sanitize_ota_installer/host > tests/build/sanitize_ota_installer/actual.raw
+          tr -d '\r' < tests/ota_installer/host.expected > tests/build/sanitize_ota_installer/expected.txt
+          tr -d '\r' < tests/build/sanitize_ota_installer/actual.raw > tests/build/sanitize_ota_installer/actual.txt
+          diff -u tests/build/sanitize_ota_installer/expected.txt tests/build/sanitize_ota_installer/actual.txt
+      - name: ISO-TP CAN FD fuzz with ASan and UBSan
+        run: |
+          set -e
+          mkdir -p tests/build/sanitize_isotp_fd
+          ./fennec lib lib/isotp.fncx -o tests/build/sanitize_isotp_fd/isotp.a --kernel
+          gcc -std=c11 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer \
+            -I tests/build/sanitize_isotp_fd \
+            tests/build/sanitize_isotp_fd/isotp.c tests/isotp/fuzz_fd.c \
+            -o tests/build/sanitize_isotp_fd/fuzz_fd -lm
+          ASAN_OPTIONS=detect_leaks=0 UBSAN_OPTIONS=halt_on_error=1 \
+            tests/build/sanitize_isotp_fd/fuzz_fd > tests/build/sanitize_isotp_fd/actual.raw
+          tr -d '\r' < tests/isotp/fuzz_fd.expected > tests/build/sanitize_isotp_fd/expected.txt
+          tr -d '\r' < tests/build/sanitize_isotp_fd/actual.raw > tests/build/sanitize_isotp_fd/actual.txt
+          diff -u tests/build/sanitize_isotp_fd/expected.txt tests/build/sanitize_isotp_fd/actual.txt
+      - name: OTA installer power-loss host with ASan and UBSan
+        run: |
+          set -e
+          mkdir -p tests/build/sanitize_ota_powerloss
+          ./fennec lib examples/ota_updater/updater.fncx -o tests/build/sanitize_ota_powerloss/updater.a --kernel
+          gcc -std=c11 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer \
+            -I tests/build/sanitize_ota_powerloss \
+            tests/build/sanitize_ota_powerloss/updater.c tests/ota_installer/powerloss.c \
+            -o tests/build/sanitize_ota_powerloss/powerloss -lm
+          ASAN_OPTIONS=detect_leaks=0 UBSAN_OPTIONS=halt_on_error=1 \
+            tests/build/sanitize_ota_powerloss/powerloss > tests/build/sanitize_ota_powerloss/actual.raw
+          tr -d '\r' < tests/ota_installer/powerloss.expected > tests/build/sanitize_ota_powerloss/expected.txt
+          tr -d '\r' < tests/build/sanitize_ota_powerloss/actual.raw > tests/build/sanitize_ota_powerloss/actual.txt
+          diff -u tests/build/sanitize_ota_powerloss/expected.txt tests/build/sanitize_ota_powerloss/actual.txt
+      - name: OTA over ISO-TP hosts with ASan and UBSan
+        run: |
+          set -e
+          mkdir -p tests/build/sanitize_ota_isotp
+          ./fennec lib lib/isotp.fncx -o tests/build/sanitize_ota_isotp/isotp.a --kernel
+          ./fennec lib examples/ota_updater/updater.fncx -o tests/build/sanitize_ota_isotp/updater.a --kernel
+          gcc -std=c11 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer \
+            -I tests/build/sanitize_ota_isotp \
+            tests/build/sanitize_ota_isotp/isotp.c \
+            tests/build/sanitize_ota_isotp/updater.c \
+            tests/ota_isotp/host.c \
+            -o tests/build/sanitize_ota_isotp/host -lm
+          ASAN_OPTIONS=detect_leaks=0 UBSAN_OPTIONS=halt_on_error=1 \
+            tests/build/sanitize_ota_isotp/host > tests/build/sanitize_ota_isotp/actual.raw
+          tr -d '\r' < tests/ota_isotp/host.expected > tests/build/sanitize_ota_isotp/expected.txt
+          tr -d '\r' < tests/build/sanitize_ota_isotp/actual.raw > tests/build/sanitize_ota_isotp/actual.txt
+          diff -u tests/build/sanitize_ota_isotp/expected.txt tests/build/sanitize_ota_isotp/actual.txt
+
+  linux-clang:
+    runs-on: ubuntu-latest
+    env:
+      FENNEC_HOST_CC: clang
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Clang
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang binutils
+      - name: Compiler with Clang
+        run: |
+          clang -std=c11 -O2 -Wall -Wextra fennec_lexer.c fennec_parser.c \
+            fennec_semantic.c fennec_codegen.c fennec_compiler.c -o fennec -lm
+      - name: Positive, fuzz, minimal and kernel tests with Clang
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -File tests/run.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          pwsh -NoProfile -File tests/negative.ps1
+          exit $LASTEXITCODE

@@ -1,0 +1,326 @@
+enum HashError |>
+    NoSpace
+    BadState
+<|
+
+struct Sha256 |>
+    state: array<u32, 8>
+    buf: array<u8, 64>
+    buflen: i32
+    total: u64
+    finalized: i32
+<|
+
+struct HmacSha256 |>
+    inner: Sha256
+    outer: Sha256
+<|
+
+func sha256_k(i32 i) -> u32 |>
+    match i |>
+        0 => |> return (0x428a2f98 as u32) <|
+        1 => |> return (0x71374491 as u32) <|
+        2 => |> return (0xb5c0fbcf as u32) <|
+        3 => |> return (0xe9b5dba5 as u32) <|
+        4 => |> return (0x3956c25b as u32) <|
+        5 => |> return (0x59f111f1 as u32) <|
+        6 => |> return (0x923f82a4 as u32) <|
+        7 => |> return (0xab1c5ed5 as u32) <|
+        8 => |> return (0xd807aa98 as u32) <|
+        9 => |> return (0x12835b01 as u32) <|
+        10 => |> return (0x243185be as u32) <|
+        11 => |> return (0x550c7dc3 as u32) <|
+        12 => |> return (0x72be5d74 as u32) <|
+        13 => |> return (0x80deb1fe as u32) <|
+        14 => |> return (0x9bdc06a7 as u32) <|
+        15 => |> return (0xc19bf174 as u32) <|
+        16 => |> return (0xe49b69c1 as u32) <|
+        17 => |> return (0xefbe4786 as u32) <|
+        18 => |> return (0x0fc19dc6 as u32) <|
+        19 => |> return (0x240ca1cc as u32) <|
+        20 => |> return (0x2de92c6f as u32) <|
+        21 => |> return (0x4a7484aa as u32) <|
+        22 => |> return (0x5cb0a9dc as u32) <|
+        23 => |> return (0x76f988da as u32) <|
+        24 => |> return (0x983e5152 as u32) <|
+        25 => |> return (0xa831c66d as u32) <|
+        26 => |> return (0xb00327c8 as u32) <|
+        27 => |> return (0xbf597fc7 as u32) <|
+        28 => |> return (0xc6e00bf3 as u32) <|
+        29 => |> return (0xd5a79147 as u32) <|
+        30 => |> return (0x06ca6351 as u32) <|
+        31 => |> return (0x14292967 as u32) <|
+        32 => |> return (0x27b70a85 as u32) <|
+        33 => |> return (0x2e1b2138 as u32) <|
+        34 => |> return (0x4d2c6dfc as u32) <|
+        35 => |> return (0x53380d13 as u32) <|
+        36 => |> return (0x650a7354 as u32) <|
+        37 => |> return (0x766a0abb as u32) <|
+        38 => |> return (0x81c2c92e as u32) <|
+        39 => |> return (0x92722c85 as u32) <|
+        40 => |> return (0xa2bfe8a1 as u32) <|
+        41 => |> return (0xa81a664b as u32) <|
+        42 => |> return (0xc24b8b70 as u32) <|
+        43 => |> return (0xc76c51a3 as u32) <|
+        44 => |> return (0xd192e819 as u32) <|
+        45 => |> return (0xd6990624 as u32) <|
+        46 => |> return (0xf40e3585 as u32) <|
+        47 => |> return (0x106aa070 as u32) <|
+        48 => |> return (0x19a4c116 as u32) <|
+        49 => |> return (0x1e376c08 as u32) <|
+        50 => |> return (0x2748774c as u32) <|
+        51 => |> return (0x34b0bcb5 as u32) <|
+        52 => |> return (0x391c0cb3 as u32) <|
+        53 => |> return (0x4ed8aa4a as u32) <|
+        54 => |> return (0x5b9cca4f as u32) <|
+        55 => |> return (0x682e6ff3 as u32) <|
+        56 => |> return (0x748f82ee as u32) <|
+        57 => |> return (0x78a5636f as u32) <|
+        58 => |> return (0x84c87814 as u32) <|
+        59 => |> return (0x8cc70208 as u32) <|
+        60 => |> return (0x90befffa as u32) <|
+        61 => |> return (0xa4506ceb as u32) <|
+        62 => |> return (0xbef9a3f7 as u32) <|
+        63 => |> return (0xc67178f2 as u32) <|
+        _ => |> return (0 as u32) <|
+    <|
+<|
+
+func sha256_rotr(u32 x, i32 n) -> u32 |>
+    return (x >> n) | (x << (32 - n))
+<|
+
+func sha256_new() -> Sha256 |>
+    let st: array<u32, 8> = [0 as u32; 8]
+    st[0] = 0x6a09e667 as u32
+    st[1] = 0xbb67ae85 as u32
+    st[2] = 0x3c6ef372 as u32
+    st[3] = 0xa54ff53a as u32
+    st[4] = 0x510e527f as u32
+    st[5] = 0x9b05688c as u32
+    st[6] = 0x1f83d9ab as u32
+    st[7] = 0x5be0cd19 as u32
+    return Sha256{
+        state: st,
+        buf: [0 as u8; 64],
+        buflen: 0,
+        total: 0 as u64,
+        finalized: 0
+    }
+<|
+
+func sha256_block(ptr<Sha256> s, slice<u8> block) -> void |>
+    let w: array<u32, 64> = [0 as u32; 64]
+    let i: i32 = 0
+    while i < 16 |>
+        let j: i32 = i * 4
+        let b0: u32 = block[j] as u32
+        let b1: u32 = block[j + 1] as u32
+        let b2: u32 = block[j + 2] as u32
+        let b3: u32 = block[j + 3] as u32
+        w[i] = (b0 << 24) | (b1 << 16) | (b2 << 8) | b3
+        i = i + 1
+    <|
+    while i < 64 |>
+        let x15: u32 = w[i - 15]
+        let s0: u32 = sha256_rotr(x15, 7) ^ sha256_rotr(x15, 18) ^ (x15 >> 3)
+        let x2: u32 = w[i - 2]
+        let s1: u32 = sha256_rotr(x2, 17) ^ sha256_rotr(x2, 19) ^ (x2 >> 10)
+        w[i] = w[i - 16] + s0 + w[i - 7] + s1
+        i = i + 1
+    <|
+    unsafe |>
+        let a: u32 = s.state[0]
+        let b: u32 = s.state[1]
+        let c: u32 = s.state[2]
+        let d: u32 = s.state[3]
+        let e: u32 = s.state[4]
+        let f: u32 = s.state[5]
+        let g: u32 = s.state[6]
+        let h: u32 = s.state[7]
+        i = 0
+        while i < 64 |>
+            let s1v: u32 = sha256_rotr(e, 6) ^ sha256_rotr(e, 11) ^ sha256_rotr(e, 25)
+            let chv: u32 = (e & f) ^ ((~e) & g)
+            let t1: u32 = h + s1v + chv + sha256_k(i) + w[i]
+            let s0v: u32 = sha256_rotr(a, 2) ^ sha256_rotr(a, 13) ^ sha256_rotr(a, 22)
+            let maj: u32 = (a & b) ^ (a & c) ^ (b & c)
+            let t2: u32 = s0v + maj
+            h = g
+            g = f
+            f = e
+            e = d + t1
+            d = c
+            c = b
+            b = a
+            a = t1 + t2
+            i = i + 1
+        <|
+        s.state[0] = s.state[0] + a
+        s.state[1] = s.state[1] + b
+        s.state[2] = s.state[2] + c
+        s.state[3] = s.state[3] + d
+        s.state[4] = s.state[4] + e
+        s.state[5] = s.state[5] + f
+        s.state[6] = s.state[6] + g
+        s.state[7] = s.state[7] + h
+    <|
+<|
+
+func sha256_update(ptr<Sha256> s, slice<u8> data) -> void |>
+    unsafe |>
+        if s.finalized != 0 |> return <|
+        let n: i32 = len(data)
+        s.total = s.total + (n as u64)
+        let i: i32 = 0
+        while i < n |>
+            s.buf[s.buflen] = data[i]
+            s.buflen = s.buflen + 1
+            i = i + 1
+            if s.buflen == 64 |>
+                sha256_block(s, s.buf[0..64])
+                s.buflen = 0
+            <|
+        <|
+    <|
+<|
+
+func sha256_final(ptr<Sha256> s, slice<u8> out) -> Result<i32, HashError> |>
+    if len(out) < 32 |> return Err(HashError.NoSpace) <|
+    unsafe |>
+        if s.finalized != 0 |> return Err(HashError.BadState) <|
+        s.buf[s.buflen] = 128 as u8
+        s.buflen = s.buflen + 1
+        if s.buflen > 56 |>
+            while s.buflen < 64 |>
+                s.buf[s.buflen] = 0 as u8
+                s.buflen = s.buflen + 1
+            <|
+            sha256_block(s, s.buf[0..64])
+            s.buflen = 0
+        <|
+        while s.buflen < 56 |>
+            s.buf[s.buflen] = 0 as u8
+            s.buflen = s.buflen + 1
+        <|
+        let bits: u64 = s.total * (8 as u64)
+        let j: i32 = 0
+        while j < 8 |>
+            let shift: i32 = (7 - j) * 8
+            s.buf[56 + j] = ((bits >> shift) & (255 as u64)) as u8
+            j = j + 1
+        <|
+        sha256_block(s, s.buf[0..64])
+        s.buflen = 0
+        let i: i32 = 0
+        while i < 8 |>
+            let v: u32 = s.state[i]
+            out[i * 4] = ((v >> 24) & (255 as u32)) as u8
+            out[i * 4 + 1] = ((v >> 16) & (255 as u32)) as u8
+            out[i * 4 + 2] = ((v >> 8) & (255 as u32)) as u8
+            out[i * 4 + 3] = (v & (255 as u32)) as u8
+            i = i + 1
+        <|
+        s.finalized = 1
+        return Ok(32)
+    <|
+<|
+
+func sha256(slice<u8> data, slice<u8> out) -> Result<i32, HashError> |>
+    if len(out) < 32 |> return Err(HashError.NoSpace) <|
+    unsafe |>
+        let s: Sha256 = sha256_new()
+        sha256_update(&s, data)
+        return sha256_final(&s, out)
+    <|
+<|
+
+func hmac_sha256_new(slice<u8> key) -> HmacSha256 |>
+    unsafe |>
+        let block: array<u8, 64> = [0 as u8; 64]
+        if len(key) > 64 |>
+            let kh: array<u8, 32> = [0 as u8; 32]
+            let hs: Sha256 = sha256_new()
+            sha256_update(&hs, key)
+            let hr: Result<i32, HashError> = sha256_final(&hs, kh[0..32])
+            if hr.ok |>
+                let i: i32 = 0
+                while i < 32 |>
+                    block[i] = kh[i]
+                    i = i + 1
+                <|
+            <|
+        <| else |>
+            let i: i32 = 0
+            let kn: i32 = len(key)
+            while i < kn |>
+                block[i] = key[i]
+                i = i + 1
+            <|
+        <|
+        let ipad: array<u8, 64> = [0 as u8; 64]
+        let opad: array<u8, 64> = [0 as u8; 64]
+        let j: i32 = 0
+        while j < 64 |>
+            ipad[j] = block[j] ^ (0x36 as u8)
+            opad[j] = block[j] ^ (0x5c as u8)
+            j = j + 1
+        <|
+        let inner: Sha256 = sha256_new()
+        let outer: Sha256 = sha256_new()
+        sha256_update(&inner, ipad[0..64])
+        sha256_update(&outer, opad[0..64])
+        return HmacSha256{ inner: inner, outer: outer }
+    <|
+<|
+
+func hmac_sha256_update(ptr<HmacSha256> h, slice<u8> data) -> void |>
+    unsafe |>
+        sha256_update(&h.inner, data)
+    <|
+<|
+
+func hmac_sha256_final(ptr<HmacSha256> h, slice<u8> out) -> Result<i32, HashError> |>
+    if len(out) < 32 |> return Err(HashError.NoSpace) <|
+    unsafe |>
+        let inn: array<u8, 32> = [0 as u8; 32]
+        let ir: Result<i32, HashError> = sha256_final(&h.inner, inn[0..32])
+        if !ir.ok |> return Err(ir.err) <|
+        sha256_update(&h.outer, inn[0..32])
+        return sha256_final(&h.outer, out)
+    <|
+<|
+
+func hmac_sha256(slice<u8> key, slice<u8> data, slice<u8> out) -> Result<i32, HashError> |>
+    if len(out) < 32 |> return Err(HashError.NoSpace) <|
+    unsafe |>
+        let h: HmacSha256 = hmac_sha256_new(key)
+        hmac_sha256_update(&h, data)
+        return hmac_sha256_final(&h, out)
+    <|
+<|
+
+func sha256_ct_equal(slice<u8> a, slice<u8> b) -> i32 |>
+    let n: i32 = len(a)
+    if n != len(b) |> return 0 <|
+    let diff: u32 = 0 as u32
+    let i: i32 = 0
+    while i < n |>
+        diff = diff | ((a[i] ^ b[i]) as u32)
+        i = i + 1
+    <|
+    if diff == (0 as u32) |> return 1 <|
+    return 0
+<|
+
+func hmac_sha256_verify(slice<u8> key, slice<u8> data, slice<u8> tag) -> i32 |>
+    if len(tag) != 32 |> return 0 <|
+    unsafe |>
+        let got: array<u8, 32> = [0 as u8; 32]
+        let h: HmacSha256 = hmac_sha256_new(key)
+        hmac_sha256_update(&h, data)
+        let r: Result<i32, HashError> = hmac_sha256_final(&h, got[0..32])
+        if !r.ok |> return 0 <|
+        return sha256_ct_equal(got[0..32], tag)
+    <|
+<|

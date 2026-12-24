@@ -10,6 +10,7 @@ $proj = Split-Path -Parent $root
 $exeExt = if ($env:OS -eq "Windows_NT") { ".exe" } else { "" }
 $fennec = Join-Path $proj "fennec$exeExt"
 $build = Join-Path $root "build/neg"
+$hostcc = if ($env:FENNEC_HOST_CC) { $env:FENNEC_HOST_CC } else { "gcc" }
 
 if (-not (Test-Path -LiteralPath $fennec)) {
     Write-Host "fennec$exeExt not found; run tests/run.ps1 first"
@@ -35,7 +36,7 @@ foreach ($file in $negs) {
             continue
         }
         $exe = Join-Path $build ($name + $exeExt)
-        gcc -std=c11 -Wall -Wextra $cfile -o $exe -lm 2>$null | Out-Null
+        & $hostcc -std=c11 -Wall -Wextra $cfile -o $exe -lm 2>$null | Out-Null
         if ($LASTEXITCODE -ne 0) {
             Write-Host "FAIL $name (gcc failed)"
             $fail++

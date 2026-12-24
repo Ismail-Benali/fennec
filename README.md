@@ -101,7 +101,9 @@ The library inputs must not define `main`. Every non-`extern` Fennec function
 is exported with the C symbol `fn_<name>`; the header also declares `F_slice`,
 structs (`F_<Struct>`), enum constants, function-pointer and `Result` typedefs,
 and the optional runtime hooks `fennec_runtime_init()` /
-`fennec_runtime_cleanup()`.
+`fennec_runtime_cleanup()`. Shared typedefs in generated headers (`F_slice`
+and each `Result` type) are guarded, so one C source file can include headers
+from several Fennec libraries without duplicate-typedef conflicts.
 
 Calling from C into Fennec:
 
@@ -324,6 +326,70 @@ a frame is pending, and recovers from malformed headers. The deterministic
 `tests/modbus_stream/fuzz.c` harness compares 50,000 mixed complete, truncated,
 malformed and random streams with an independent C reference implementation.
 
+## Reference component: ISO-TP transport
+
+`lib/isotp.fncx` is an allocation-free ISO 15765-2 (ISO-TP) transport state
+machine for classic 8-byte and CAN FD frames, built for kernel or bare-metal
+gateway components. It separates transmit and receive state so each direction
+is owned by one execution context and needs no dynamic storage:
+
+- `isotp_tx_new(total_len, pad)` validates lengths 1..4095 and uses classic
+  8-byte frames; `isotp_tx_new_fd(total_len, pad, frame_len)` accepts CAN FD
+  DLC sizes `8, 12, 16, 20, 24, 32, 48, 64` and a `u32` total length.
+  `isotp_tx_next` emits SF, FF or CF into a `frame_len` output slice and returns
+  `Ok(2)` for a single frame or final CF, `Ok(1)` for a non-final frame,
+  `Err(WaitFlow)` while waiting for flow control, `NoSpace` for a short output
+  slice and `BadLength` for a short payload. SF uses the 4-bit length for
+  1..7 bytes and the FD escape form (`0x00` plus length) for 8..62-byte single
+  frames; FF uses 12-bit length up to 4095 and 32-bit length above that.
+  Sequence numbers wrap 0..15 and unused bytes are filled with `pad`.
+- `isotp_tx_flow` consumes an 8-byte FC frame: CTS (`0`) stores block size and
+  STmin and returns `Ok(1)`, WAIT (`1`) returns `Ok(0)`, OVFLW (`2`) returns
+  `FlowOverflow`, and malformed or failed flow-control input moves the sender
+  to a failed state with `BadFlow`. `isotp_stmin_us(stmin)` decodes the
+  standard 0..127 ms range, 100..900 us (`0xF1..0xF9`) and reserved values as
+  127000 us. Getter functions expose transmit state, including
+  `isotp_tx_frame_len` and `isotp_tx_stmin_us`.
+- `isotp_rx_new` / `isotp_rx_reset` manage receive state;
+  `isotp_rx_feed(frame, out)` accepts classic and CAN FD DLC lengths, returns
+  `Ok(1)` after partial data and `Ok(2)` on completion, copies payload bytes
+  directly into `out`, validates SF length 1..7 or FD-escape 8..62, FF length
+  8..4095 (12-bit) or above 4095 (32-bit), and CF sequence numbers, and rejects
+  unexpected FC, SF or FF frames during a transfer. A sequence or framing
+  error poisons the receive state until reset.
+- `isotp_fc_build(out, status, block_size, stmin, pad)` builds an 8-byte flow
+  control frame.
+- `IsotpFcTx` / `isotp_fc_tx_new(block_size, stmin)` is a receiver-side helper
+  for emitting flow control while consuming a multi-frame message.
+  `isotp_fc_tx_on_ff` arms the first CTS, `isotp_fc_tx_on_cf(complete)` counts
+  the block and re-arms at each block boundary, and
+  `isotp_fc_tx_take(out, pad)` returns `Ok(0)` when no FC is pending, `Ok(1)`
+  after writing a CTS frame, or `NoSpace` while keeping the pending flag set.
+  `_pending`, `_block_remaining`, `_sent`, `_stmin_us` and `_reset` expose
+  helper state; `isotp_fc_tx_wait(out, pad)` builds a WAIT frame and
+  `isotp_fc_tx_overflow(f, out, pad)` builds OVFLW and clears pending state.
+  The helper does not access the bus or enforce STmin timing; the host still
+  schedules frames using the decoded delay and CAN identifiers.
+
+The output buffer for a multi-frame receive must keep capacity for the full
+announced length on every CF; shrinking it returns `NoSpace` instead of writing
+out of bounds. The host supplies CAN identifiers, filters, bus arbitration,
+transmit pacing using the decoded STmin, inter-byte deadlines and transport
+concurrency, and must not share one state object across concurrent contexts.
+Classical CAN and CAN FD DLC up to 64 bytes, normal 11-bit addressing and
+single-frame/single-connection state are the supported scope; ISO-TP extended
+addressing is not implemented. The deterministic `tests/isotp/fuzz.c` harness
+checks 20,000 transmit/receive round-trips with WAIT and block boundaries,
+20,000 randomized flow-control frames and 100,000 receive sequences against an
+independent C reference model; `tests/isotp/fuzz_fd.c` adds 3,000 CAN FD
+round-trips and 100,000 mixed classic/FD receive sequences. `tests/isotp/host.c`
+covers frame bytes, padding, block waits, sequence wrap, error states, STmin
+decoding, FD single-frame/FF32 handling, reset and `IsotpFcTx` CTS/WAIT/OVFLW
+flow-control emission with block re-arm and short-output handling (80 checks);
+`tests/run.ps1` builds it as `isotp`, `isotp_fuzz`, `isotp_fd_fuzz`,
+`minimal_isotp` and `kernel_isotp`, and Linux CI runs the fuzzers under
+ASan/UBSan.
+
 ## Industrial bridge example
 
 `examples/industrial_bridge/bridge.fncx` combines the three components into a
@@ -436,6 +502,16 @@ transport without storing the whole payload in component memory:
   rollback requires a valid target whose version is at least the rollback
   floor. Exported records are 52 bytes (`OAB1` magic plus CRC-32); import
   accepts stable or trial records only.
+- `ota_boot_decide(ab, boot_slot, active_ok, other_ok, stage_ok, trial_started)`
+  centralizes boot selection as a pure decision helper returning `OtaBoot`
+  (`action`, `slot`, `boot_slot`, `trial_started`, `persist`, `active`,
+  `state`, `ver`, `rollback_floor`, `mask`). Its actions are stable, stable
+  repair, trial, rollback, rollback due to bad image and failed. A pending
+  trial starts only after its marker is persisted, a failed trial rolls back
+  and invalidates the rejected slot, and a corrupted active slot can fall back
+  to a valid slot only when its version is at least the rollback floor. The
+  helper updates the in-memory `OtaAB`; the host persists the returned metadata
+  when `persist` is set.
 
 The host wires `lib/framing.FramingStream` decoded bytes into `OtaUpdate`,
 validates a `Ready` payload with `ota_policy_check`, writes the inactive slot,
@@ -462,10 +538,80 @@ OTA frames against an independent C reference state machine and CRC
 implementation, then 100,000 streaming framing cases, 100,000 policy cases and
 20,000 A/B state-machine runs (10 operations each, with export/import and
 corruption checks) against independent C references. The runner cases are
-`ota_updater` and `ota_updater_fuzz`; Linux CI also runs the fuzz harness under
-ASan/UBSan. CRC-32 is integrity only: the host must still verify a cryptographic
-signature and commit to flash atomically only after `Ready`, policy validation
-and the A/B state machine approve the image.
+`ota_updater`, `ota_updater_fuzz`, `ota_installer` and
+`ota_installer_powerloss`; Linux CI also runs the fuzz harness, installer host
+and power-loss host under ASan/UBSan. CRC-32 is integrity only: the host must
+still verify a cryptographic signature and commit to flash atomically only
+after `Ready`, policy validation and the A/B state machine approve the image.
+
+## Integrated case: dual-bank OTA host and boot rollback
+
+`tests/ota_installer/host.c` is a complete C host reference for the updater and
+A/B components. It simulates a dual-bank flash device, a persistent 52-byte
+`OtaAB` metadata record, a boot-slot selector and a small staging buffer:
+
+- COBS- and SLIP-framed FOTA packages are streamed through `FramingStream`
+  into `OtaUpdate`; the host stores only the decoded policy payload, runs
+  `ota_policy_check`, extracts the firmware bytes and computes the flash image
+  CRC before touching the inactive bank.
+- The metadata write order is explicit: persist the post-`begin` safe record
+  before erasing or programming the inactive slot, persist the trial record
+  after `commit`, and switch the boot selector only after the trial record is
+  durable. A trial boot writes a persistent `trial_started` marker before
+  launching, while `confirm` persists the stable record and raises the
+  rollback floor. Boot decisions are delegated to `ota_boot_decide` rather
+  than duplicated in the C host.
+- The test snapshots and reboots copies of flash at multiple power-loss points:
+  after `begin`, during a partial erase/program, after `commit` but before the
+  trial record is written, after the trial record is written but before the
+  boot selector changes, on a corrupted trial image, and after one or more
+  failed trial boots. The loader rolls back to the previous valid slot in all
+  unsafe cases; once a trial is confirmed it boots the new slot and rejects
+  idle rollback below the raised floor.
+- The scenarios upgrade from v1 to v2 with confirmation, then stage v3 and
+  simulate a firmware crash before confirmation, causing rollback to v2 with
+  the rejected slot marked invalid.
+
+`tests/ota_installer/powerloss.c` adds a byte-level power-loss simulation over
+a two-slot NOR journal. Each metadata slot is 64 bytes with a 52-byte `OAB1`
+record, sequence byte and CRC, programmed 60 bytes at a time; bank headers carry
+`FWI1`, length, CRC and firmware, and a two-byte non-erased marker records a
+started trial. The test cuts every programmed byte at metadata begin (61
+points), bank programming (109), trial record (61), rollback record (61) and
+confirm record (61), then checks partial trial markers, a corrupted trial
+image, corrupted active-slot fallback and boot decisions through
+`ota_boot_decide`. It verifies 498 checks and leaves either the old or the new
+image bootable at every cut.
+
+### OTA over ISO-TP integration
+
+`tests/ota_isotp/host.c` includes `isotp.h` and `updater.h` in one C
+translation unit and links `lib/isotp.fncx` with `examples/ota_updater/updater.fncx`.
+A 160-byte v2 firmware package (188-byte policy payload) is sent through two
+complete transports:
+
+- COBS over classic 8-byte ISO-TP with 37-byte chunks, block size 3 and 5 ms
+  STmin: 6 segmented messages, 34 frames and 11 flow-control frames;
+- SLIP over CAN FD 64-byte frames with 80-byte chunks, block size 2 and 200 us
+  STmin: 3 messages, 5 frames and 2 flow-control frames.
+
+For each chunk the host drives the ISO-TP sender, feeds each frame into
+`IsotpRx` and the `IsotpFcTx` helper, decodes the reassembled bytes through
+`FramingStream`, stores payload bytes from `OtaUpdate`, then validates the
+result with `ota_policy_check` and runs `OtaAB` through begin, stage-ready,
+commit/trial and confirm. Both links carry 206 wire bytes and the host verifies
+22 checks, including recovered policy/firmware bytes, A/B trial state and the
+raised rollback floor after confirmation.
+
+The runner cases `ota_installer`, `ota_installer_powerloss` and `ota_isotp`
+build `examples/ota_updater/updater.fncx` with `--kernel` and run the C hosts;
+Linux CI also runs the hosts and the updater fuzzer under ASan/UBSan. These are
+executable integration examples, not a production bootloader: a real device
+still needs hardware flash drivers, atomic/fail-safe metadata writes,
+power-fail-safe boot logic, watchdog supervision, secure boot/signature
+verification and a trusted rollback-floor policy outside the application image.
+The power-loss tests are deterministic software simulations, not measurements
+of a physical NOR device or brown-out timing.
 
 Run both test suites with one command (Windows, PowerShell):
 
@@ -910,8 +1056,12 @@ arena |>
 <|
 ```
 
-Do not retain slices, pointers or strings obtained from an `arena` block after
-the block exits unless they point to storage allocated outside it.
+The compiler rejects returning or assigning an `arena`-allocated string from a
+scope where its allocation would already be released, and rejects returning or
+assigning a slice whose backing storage is a local array. Passing a locally
+backed slice to an `extern` function is also rejected. These checks cover
+ordinary safe values; pointers obtained through `unsafe` are still the
+programmer's responsibility.
 
 ### Function pointers
 
@@ -989,6 +1139,24 @@ Run-time checks abort with `fennec: ... at line N` on an out-of-bounds index
 integer overflow in `+`/`-`/`*`/unary `-`, an invalid shift count, or a null
 dereference.
 
+## Developer tools
+
+`tools/fennec_tools.py` is a dependency-free helper for source trees and CI:
+
+```bash
+python tools/fennec_tools.py lint --max-line 120 lib tests/cases
+python tools/fennec_tools.py stats --per-file lib
+python tools/fennec_tools.py ffi-gate lib
+```
+
+`lint` checks trailing whitespace, tabs, final newlines, line length and
+non-ASCII text; `stats` reports Fennec source size and declarations (with
+`--json` for automation); `ffi-gate` runs `fennec ffi --strict` over files and
+fails if risky `extern`/export declarations are reported. Use `--fennec` to
+point at a specific compiler binary.
+
+For review and integration guidance, see `SCOPE.md` and `SAFETY.md`.
+
 ## How it works
 
 ```
@@ -1019,12 +1187,14 @@ emits C from the already-checked AST.
 | `fennec_compiler.c` | Command-line driver, module loading, multi-file merge, `build`/`check`/`run`/`test`/`lib`/`cross` |
 | `fennec_spec.md` | Language specification (Core 1.0, frozen) |
 | `SAFETY.md` | Safety guarantees, trust boundaries and C audit guide |
+| `SCOPE.md` | Concise scope, out-of-scope limits, trust boundaries and review checklist |
+| `tools/` | Dependency-free developer CLI (`lint`, `stats`, `ffi-gate`) with Python unit tests |
 | `editors/vscode/` | VS Code syntax highlighting, language configuration and snippets |
 | `selfhost/lexer.fnc` | Fennec-written lexer (start of the self-hosted compiler) |
-| `lib/` | Fennec standard-library modules (`str.fnc`, `map.fnc`, `vec.fnc`, `string.fnc`, `path.fnc`, `io.fnc`, `ring.fnc`, `hex.fncx`, ...) and the reference `modbus.fncx` / `ota.fncx` / `framing.fncx` / `modbus_stream.fncx` components |
+| `lib/` | Fennec standard-library modules (`str.fnc`, `map.fnc`, `vec.fnc`, `string.fnc`, `path.fnc`, `io.fnc`, `ring.fnc`, `hex.fncx`, ...) and the reference `modbus.fncx` / `ota.fncx` / `framing.fncx` / `modbus_stream.fncx` / `isotp.fncx` components |
 | `examples/industrial_bridge/` | Kernel-profile SLIP/RTU <-> Modbus TCP gateway component |
 | `examples/modbus_gateway/` | Kernel-profile single-slave RS-485 Modbus RTU <-> Modbus TCP gateway state machine |
-| `examples/ota_updater/` | Kernel-profile streaming FOTA upload with incremental CRC-32, framing integration, policy checks and A/B staging state machine |
+| `examples/ota_updater/` | Kernel-profile streaming FOTA upload with incremental CRC-32, framing integration, policy checks, A/B staging and central boot decision helper |
 | `test.fnc`, `examples/` | Sample programs |
 | `targets/` | Bare-metal startup, linker scripts and UART/exit support per target |
 | `tests/cases/` | Golden tests (compile + run + compare output) |
@@ -1034,11 +1204,14 @@ emits C from the already-checked AST.
 | `tests/ota/` | Deterministic OTA/config TLV fuzz harness |
 | `tests/framing/` | COBS/SLIP fuzz harness and C host |
 | `tests/modbus_stream/` | Modbus TCP stream reassembly fuzz harness and C host |
+| `tests/isotp/` | ISO-TP classic-CAN and CAN FD transport C host and deterministic fuzz harnesses |
 | `tests/industrial_bridge/` | C host for the industrial bridge example |
 | `tests/modbus_gateway/` | C host simulation and deterministic fuzz harness for the RS-485 Modbus RTU/TCP gateway case |
 | `tests/ota_updater/` | C host and deterministic fuzz harness for the streaming OTA updater |
+| `tests/ota_installer/` | Integrated dual-bank flash, boot-selection, rollback and NOR power-loss journal simulations for OTA |
+| `tests/ota_isotp/` | End-to-end OTA over ISO-TP host combining classic CAN/COBS and CAN FD/SLIP links with flow control, framing, policy and A/B staging |
 | `tests/targets/` | Bare-metal cross-compile + QEMU test program |
-| `tests/kernel/` | Kernel-profile library + C host tests (Modbus, OTA, atomics) |
+| `tests/kernel/` | Kernel-profile library + C host tests (Modbus, OTA, framing, ISO-TP, atomics) |
 | `tests/kernel_negative/` | Features rejected by `fennec lib --kernel` |
 | `tests/negative/` | Programs that must be rejected (or abort at run time) |
 
@@ -1050,7 +1223,11 @@ Fennec is an early but usable language. Implemented and tested:
 - functions, `if`/`while`/`for`, recursion
 - `for x in array|slice`, and `if let` / `while let` on `Result`
 - fixed-size arrays with run-time bounds checks, and `slice<T>` views
-- structs (dependency-ordered), enums, and `match` with guards
+- structs (dependency-ordered), enums, and exhaustive `match` with guards
+- slice/string lifetime checks that reject returning or storing local slices
+  and values allocated in a finished `arena` scope, and reject passing locally
+  backed slices to `extern` functions
+- `fennec ffi` inventory with `--strict` mode for reviewing C ABI boundaries
 - `defer` for cleanup on every exit path
 - `Result<T, E>` with `Ok`, `Err`, `?`, `.ok`/`.val`/`.err`, and `Ok(v)`/`Err(e)`
   match patterns
@@ -1076,7 +1253,7 @@ Fennec is an early but usable language. Implemented and tested:
 - raw pointers `ptr<T>` with mandatory `unsafe`, `null`, pointer arithmetic,
   pointer indexing and pointer casts
 - `sizeof`/`offsetof`, packed structs and `volatile`
-- read-only, bounds-checked string indexing (`s[i]` returns `u8`) and the 
+- read-only, bounds-checked string indexing (`s[i]` returns `u8`) and the
   raw `as string` cast from a pointer inside `unsafe`
 - standard library modules `lib/str.fnc` (`Buffer`), `lib/map.fnc` (`Map`) and
   `lib/hex.fncx` (module-only hex helpers)
@@ -1103,6 +1280,10 @@ Fennec is an early but usable language. Implemented and tested:
   and TLV parse/validate/find/build with CRC-32, plus a deterministic fuzzer
 - reference COBS/SLIP framing component `lib/framing.fncx` and Modbus TCP
   stream reassembler `lib/modbus_stream.fncx`, both allocation-free and fuzzed
+- classic-CAN and CAN FD ISO-TP transport component `lib/isotp.fncx` with
+  segmented TX, flow control, RX reassembly, sequence validation, STmin
+  decoding, a receiver-side `IsotpFcTx` flow-control helper and deterministic
+  reference-model fuzzers
 - industrial bridge example combining the components in a kernel-profile
   library called from a C host (`examples/industrial_bridge/`)
 - industrial RS-485 Modbus RTU/TCP gateway case (`examples/modbus_gateway/`)
@@ -1110,8 +1291,16 @@ Fennec is an early but usable language. Implemented and tested:
   timeout exceptions and noise recovery
 - streaming OTA/FOTA upload state machine (`examples/ota_updater/`) with
   incremental CRC-32, strict header payload limits, COBS/SLIP streaming
-  integration, TLV policy/anti-rollback checks and an A/B trial/confirm
-  state machine with persistent metadata records
+  integration, TLV policy/anti-rollback checks, an A/B trial/confirm
+  state machine with persistent metadata records and a central
+  `ota_boot_decide` boot/rollback helper
+- integrated OTA installer host simulations (`tests/ota_installer/`) with
+  dual-bank flash, persistent metadata before erase/boot, NOR journal
+  power-loss cuts at every programmed byte, trial boot failure and rollback
+  scenarios
+- end-to-end OTA over ISO-TP integration host (`tests/ota_isotp/`) linking
+  classic-CAN/COBS and CAN FD/SLIP transport, flow control, framing, policy
+  validation and A/B staging in one C translation unit
 - diagnostics include a source excerpt and caret in addition to
   `file:line:col: error: message`
 - a unified driver: `fennec run`, `fennec check`, `fennec test`, `fennec build`,
@@ -1120,10 +1309,11 @@ Fennec is an early but usable language. Implemented and tested:
 Test suites: `tests/run.ps1` (golden outputs, the static-library link test,
 deterministic fuzz tests, bare-metal QEMU targets when the cross tools are
 installed, 5 minimal freestanding library tests, 6 kernel-profile library tests
-and the industrial bridge, Modbus gateway and OTA updater examples) and
-`tests/negative.ps1` (rejected programs, run-time checks, kernel-profile
-rejections and the diagnostic excerpt check), or `fennec test`. Current
-baseline: 72 positive checks and 82 negative checks passing.
+and the industrial bridge, Modbus gateway, OTA updater, ISO-TP, OTA installer
+and OTA-over-ISO-TP tests) and `tests/negative.ps1` (rejected programs,
+run-time checks, kernel-profile rejections and the diagnostic excerpt check),
+or `fennec test`. Current baseline: 86 positive checks, 95 negative checks and
+5 Python tool tests passing. CI also builds and tests with Clang on Linux.
 
 Still planned:
 

@@ -1,0 +1,1 @@
+isotp fuzz ok roundtrips=20000 frames=396949 waits=33432 roundtrip_cts=66621 flow_cts=1880 flow_wait=1731 flow_overflow=4198 flow_bad=12191 rx_complete=20573 rx_errors=59139 rx_bytes=207356 resets=38135

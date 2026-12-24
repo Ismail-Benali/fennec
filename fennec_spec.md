@@ -46,7 +46,7 @@ A single `.` is a decimal point only when it is not followed by another `.`
 ( ) [ ] { } , ; : . .. ... ? -> => |>  <|
 + - * / % & | ^ << >> ~
 = == != < <= > >= && ||
-! & * 
+! & *
 ```
 
 Note that `&` and `*` are both prefix (address-of, dereference) and infix
@@ -354,8 +354,11 @@ integer literals, `true` / `false`, `Enum.Item`, or the wildcard `_`. For a
 `Result`, patterns are `Ok(v)` / `Err(e)` (bind the payload), `Ok()` / `Ok(_)`
 (ignore it), or `_`. An arm may add `if guard`; the guard is evaluated only when
 the pattern matches and may use the bound payload. Multiple guarded `_` arms are
-allowed; at most one unguarded `_` is allowed. Without guards, an integer/enum
-`match` compiles to a C `switch`; otherwise arms are tested in order.
+allowed; at most one unguarded `_` is allowed. A `match` must be exhaustive:
+it needs an unguarded `_`, both unguarded `Ok` and `Err` arms for a `Result`,
+or an unguarded arm for every item of an enum. Guarded arms do not make a
+match exhaustive. Without guards, an integer/enum `match` compiles to a C
+`switch`; otherwise arms are tested in order.
 
 ### 6.10 switch, break and continue
 
@@ -547,11 +550,15 @@ arena |>
 An `arena` block (also accepted with `{ ... }`) records the current arena mark
 on entry and releases every compiler-managed allocation made inside the block
 when the block exits, including on early `return`. Allocations made before the
-block are preserved. Do not keep pointers, slices or strings that refer to
-storage from a finished `arena` block. Memory allocated outside any `arena`
-block remains until process exit or an enclosing scope cleanup. The
-allocation backend must be available: hosted executables use `malloc` by
-default, while freestanding builds need `set_allocator`.
+block are preserved. Returning or assigning a string allocated inside a
+finished or enclosing `arena` block, or a slice backed by local storage, is a
+compile-time error; provenance is tracked through bindings, `if let`, `while
+let`, `match`, `Result` payloads and loops. Passing a locally backed slice to
+an `extern` function is also rejected. Raw pointers obtained through `unsafe`
+are not tracked. Memory allocated outside any `arena` block remains until
+process exit or an enclosing scope cleanup. The allocation backend must be
+available: hosted executables use `malloc` by default, while freestanding
+builds need `set_allocator`.
 
 ### 6.17 Function pointers
 
@@ -737,7 +744,9 @@ The header declares every non-`extern` function as its generated C symbol
 `fn_<name>` with the same parameter and return types as the generated C. It
 also declares `F_slice`, `F_<Struct>` typedefs, enum constants, function
 pointer and `Result` typedefs, and the optional `fennec_runtime_init()` /
-`fennec_runtime_cleanup()` hooks. It also declares
+`fennec_runtime_cleanup()` hooks. Shared `F_slice` and `Result` typedefs are
+guarded in the header so multiple generated headers can be included in one C
+translation unit. It also declares
 `fennec_set_panic_hook(void (*handler)(const char *msg, int32_t line))`, an
 optional handler invoked when a runtime check fails. A normal hosted executable
 exits with status 1 after the handler returns; freestanding and library builds

@@ -1,0 +1,41 @@
+struct Pair |>
+    a: int
+    b: i64
+<|
+
+extern "C" func c_scale(ptr<Pair> p, int k) -> i64
+extern "C" func c_touch(ptr<Pair> p) -> int
+extern "C" func c_sum(ptr<int> p, int n) -> i64
+
+func ffi_scale(ptr<Pair> p, int k) -> i64 {
+    let r: i64 = c_scale(p, k)
+    return r + 10
+}
+
+func ffi_touch(ptr<Pair> p) -> int {
+    let a: int = c_touch(p)
+    let b: i64 = 0
+    unsafe |>
+        b = p.b
+    <|
+    return a + (b as int)
+}
+
+func ffi_set(ptr<Pair> p, int a, i64 b) -> int {
+    unsafe |>
+        *p = Pair{ a: a, b: b }
+    <|
+    return 1
+}
+
+func ffi_sum(ptr<int> p, int n) -> i64 {
+    return c_sum(p, n)
+}
+
+func ffi_strlen(string s) -> i64 {
+    return len(s)
+}
+
+func ffi_add(int a, int b) -> int {
+    return a + b
+}

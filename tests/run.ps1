@@ -8,11 +8,12 @@ $proj = Split-Path -Parent $root
 $exeExt = if ($env:OS -eq "Windows_NT") { ".exe" } else { "" }
 $fennec = Join-Path $proj "fennec$exeExt"
 $build = Join-Path $root "build"
+$hostcc = if ($env:FENNEC_HOST_CC) { $env:FENNEC_HOST_CC } else { "gcc" }
 
 if (-not (Test-Path -LiteralPath $fennec)) {
     Write-Host "fennec$exeExt not found; building the compiler..."
     Push-Location $proj
-    gcc -std=c11 -O2 -Wall fennec_lexer.c fennec_parser.c fennec_semantic.c fennec_codegen.c fennec_compiler.c -o "fennec$exeExt" -lm
+    & $hostcc -std=c11 -O2 -Wall fennec_lexer.c fennec_parser.c fennec_semantic.c fennec_codegen.c fennec_compiler.c -o "fennec$exeExt" -lm
     $buildExit = $LASTEXITCODE
     Pop-Location
     if ($buildExit -ne 0) { Write-Host "compiler build failed"; exit 1 }
@@ -43,7 +44,7 @@ Get-ChildItem -LiteralPath (Join-Path $root "cases") -Filter *.fnc | Sort-Object
         return
     }
 
-    if ($name -like "freestanding_*") { $cc = gcc -std=c11 -Wall -Wextra -ffreestanding $cfile -o $exe -lm 2>&1 } else { $cc = gcc -std=c11 -Wall -Wextra $cfile -o $exe -lm 2>&1 }
+    if ($name -like "freestanding_*") { $cc = & $hostcc -std=c11 -Wall -Wextra -ffreestanding $cfile -o $exe -lm 2>&1 } else { $cc = & $hostcc -std=c11 -Wall -Wextra $cfile -o $exe -lm 2>&1 }
     if ($LASTEXITCODE -ne 0) {
         Write-Host "FAIL $name (gcc): $cc"
         $script:fail++
@@ -82,7 +83,7 @@ if ($LASTEXITCODE -ne 0) {
     $fail++
 } else {
     $libexe = Join-Path $libdir "host$exeExt"
-    $cc = gcc -std=c11 -Wall -Wextra -I $libdir $libhost $libout -o $libexe -lm 2>&1
+    $cc = & $hostcc -std=c11 -Wall -Wextra -I $libdir $libhost $libout -o $libexe -lm 2>&1
     if ($LASTEXITCODE -ne 0) {
         Write-Host "FAIL lib_static (gcc): $cc"
         $fail++
@@ -117,7 +118,7 @@ if ($LASTEXITCODE -ne 0) {
     $fail++
 } else {
     $mbexe = Join-Path $mbdir "fuzz$exeExt"
-    $cc = gcc -std=c11 -O2 -Wall -Wextra -I $mbdir $mbfuzz $mbout -o $mbexe -lm 2>&1
+    $cc = & $hostcc -std=c11 -O2 -Wall -Wextra -I $mbdir $mbfuzz $mbout -o $mbexe -lm 2>&1
     if ($LASTEXITCODE -ne 0) {
         Write-Host "FAIL modbus_fuzz (gcc): $cc"
         $fail++
@@ -152,7 +153,7 @@ if ($LASTEXITCODE -ne 0) {
     $fail++
 } else {
     $otaexe = Join-Path $otadir "fuzz$exeExt"
-    $cc = gcc -std=c11 -O2 -Wall -Wextra -I $otadir $otafuzz $otaout -o $otaexe -lm 2>&1
+    $cc = & $hostcc -std=c11 -O2 -Wall -Wextra -I $otadir $otafuzz $otaout -o $otaexe -lm 2>&1
     if ($LASTEXITCODE -ne 0) {
         Write-Host "FAIL ota_fuzz (gcc): $cc"
         $fail++
@@ -187,7 +188,7 @@ if ($LASTEXITCODE -ne 0) {
     $fail++
 } else {
     $frmexe = Join-Path $frmdir "fuzz$exeExt"
-    $cc = gcc -std=c11 -O2 -Wall -Wextra -I $frmdir $frmfuzz $frmout -o $frmexe -lm 2>&1
+    $cc = & $hostcc -std=c11 -O2 -Wall -Wextra -I $frmdir $frmfuzz $frmout -o $frmexe -lm 2>&1
     if ($LASTEXITCODE -ne 0) {
         Write-Host "FAIL framing_fuzz (gcc): $cc"
         $fail++
@@ -222,7 +223,7 @@ if ($LASTEXITCODE -ne 0) {
     $fail++
 } else {
     $msexe = Join-Path $msdir "fuzz$exeExt"
-    $cc = gcc -std=c11 -O2 -Wall -Wextra -I $msdir $msfuzz $msout -o $msexe -lm 2>&1
+    $cc = & $hostcc -std=c11 -O2 -Wall -Wextra -I $msdir $msfuzz $msout -o $msexe -lm 2>&1
     if ($LASTEXITCODE -ne 0) {
         Write-Host "FAIL modbus_stream_fuzz (gcc): $cc"
         $fail++
@@ -306,7 +307,11 @@ $minimalCases = @(
     @{ name = "minimal_framing"; stem = "framing"; src = (Join-Path $proj "lib/framing.fncx");
        host = (Join-Path $root "framing/host.c"); expected = (Join-Path $root "framing/host.expected") },
     @{ name = "minimal_modbus_stream"; stem = "modbus_stream"; src = (Join-Path $proj "lib/modbus_stream.fncx");
-       host = (Join-Path $root "modbus_stream/host.c"); expected = (Join-Path $root "modbus_stream/host.expected") }
+       host = (Join-Path $root "modbus_stream/host.c"); expected = (Join-Path $root "modbus_stream/host.expected") },
+    @{ name = "minimal_isotp"; stem = "isotp"; src = (Join-Path $proj "lib/isotp.fncx");
+       host = (Join-Path $root "isotp/host.c"); expected = (Join-Path $root "isotp/host.expected") },
+    @{ name = "minimal_sha256"; stem = "sha256"; src = (Join-Path $proj "lib/sha256.fncx");
+       host = (Join-Path $root "sha256/host.c"); expected = (Join-Path $root "sha256/host.expected") }
 )
 foreach ($mc in $minimalCases) {
     $lib = Join-Path $minimaldir ($mc.stem + ".a")
@@ -334,14 +339,14 @@ foreach ($mc in $minimalCases) {
         continue
     }
     $obj = Join-Path $minimaldir ($mc.stem + ".o")
-    $cc = gcc -std=c11 -O2 -Wall -Wextra -ffreestanding -c $cfile -o $obj 2>&1
+    $cc = & $hostcc -std=c11 -O2 -Wall -Wextra -ffreestanding -c $cfile -o $obj 2>&1
     if ($LASTEXITCODE -ne 0 -or $cc) {
         Write-Host "FAIL $($mc.name) (generated C compile): $cc"
         $fail++
         continue
     }
     $exe = Join-Path $minimaldir ($mc.stem + "_host" + $exeExt)
-    $cc = gcc -std=c11 -O2 -Wall -Wextra -I $minimaldir $mc.host $lib -o $exe -lm 2>&1
+    $cc = & $hostcc -std=c11 -O2 -Wall -Wextra -I $minimaldir $mc.host $lib -o $exe -lm 2>&1
     if ($LASTEXITCODE -ne 0 -or $cc) {
         Write-Host "FAIL $($mc.name) (host compile): $cc"
         $fail++
@@ -374,7 +379,11 @@ $kernelCases = @(
     @{ name = "kernel_framing"; stem = "framing"; src = (Join-Path $proj "lib/framing.fncx");
        host = (Join-Path $root "framing/host.c"); expected = (Join-Path $root "framing/host.expected") },
     @{ name = "kernel_modbus_stream"; stem = "modbus_stream"; src = (Join-Path $proj "lib/modbus_stream.fncx");
-       host = (Join-Path $root "modbus_stream/host.c"); expected = (Join-Path $root "modbus_stream/host.expected") }
+       host = (Join-Path $root "modbus_stream/host.c"); expected = (Join-Path $root "modbus_stream/host.expected") },
+    @{ name = "kernel_isotp"; stem = "isotp"; src = (Join-Path $proj "lib/isotp.fncx");
+       host = (Join-Path $root "isotp/host.c"); expected = (Join-Path $root "isotp/host.expected") },
+    @{ name = "kernel_sha256"; stem = "sha256"; src = (Join-Path $proj "lib/sha256.fncx");
+       host = (Join-Path $root "sha256/host.c"); expected = (Join-Path $root "sha256/host.expected") }
 )
 foreach ($kc in $kernelCases) {
     $lib = Join-Path $kdir ($kc.stem + ".a")
@@ -408,14 +417,14 @@ foreach ($kc in $kernelCases) {
         continue
     }
     $obj = Join-Path $kdir ($kc.stem + ".o")
-    $cc = gcc -std=c11 -O2 -Wall -Wextra -ffreestanding -c $cfile -o $obj 2>&1
+    $cc = & $hostcc -std=c11 -O2 -Wall -Wextra -ffreestanding -c $cfile -o $obj 2>&1
     if ($LASTEXITCODE -ne 0 -or $cc) {
         Write-Host "FAIL $($kc.name) (generated C compile): $cc"
         $fail++
         continue
     }
     $exe = Join-Path $kdir ($kc.stem + "_host" + $exeExt)
-    $cc = gcc -std=c11 -O2 -Wall -Wextra -I $kdir $kc.host $lib -o $exe -lm 2>&1
+    $cc = & $hostcc -std=c11 -O2 -Wall -Wextra -I $kdir $kc.host $lib -o $exe -lm 2>&1
     if ($LASTEXITCODE -ne 0 -or $cc) {
         Write-Host "FAIL $($kc.name) (host compile): $cc"
         $fail++
@@ -449,13 +458,13 @@ if ($LASTEXITCODE -ne 0) {
 } else {
     $ibc = Join-Path $ibdir "bridge.c"
     $ibobj = Join-Path $ibdir "bridge.o"
-    $cc = gcc -std=c11 -O2 -Wall -Wextra -ffreestanding -c $ibc -o $ibobj 2>&1
+    $cc = & $hostcc -std=c11 -O2 -Wall -Wextra -ffreestanding -c $ibc -o $ibobj 2>&1
     if ($LASTEXITCODE -ne 0 -or $cc) {
         Write-Host "FAIL industrial_bridge (generated C): $cc"
         $fail++
     } else {
         $ibexe = Join-Path $ibdir "host$exeExt"
-        $cc = gcc -std=c11 -O2 -Wall -Wextra -I $ibdir $ibhost $iblib -o $ibexe -lm 2>&1
+        $cc = & $hostcc -std=c11 -O2 -Wall -Wextra -I $ibdir $ibhost $iblib -o $ibexe -lm 2>&1
         if ($LASTEXITCODE -ne 0 -or $cc) {
             Write-Host "FAIL industrial_bridge (host): $cc"
             $fail++
@@ -491,13 +500,13 @@ if ($LASTEXITCODE -ne 0) {
 } else {
     $mgc = Join-Path $mgdir "gateway.c"
     $mgobj = Join-Path $mgdir "gateway.o"
-    $cc = gcc -std=c11 -O2 -Wall -Wextra -ffreestanding -c $mgc -o $mgobj 2>&1
+    $cc = & $hostcc -std=c11 -O2 -Wall -Wextra -ffreestanding -c $mgc -o $mgobj 2>&1
     if ($LASTEXITCODE -ne 0 -or $cc) {
         Write-Host "FAIL modbus_gateway (generated C): $cc"
         $fail++
     } else {
         $mgexe = Join-Path $mgdir "host$exeExt"
-        $cc = gcc -std=c11 -O2 -Wall -Wextra -I $mgdir $mghost $mglib -o $mgexe -lm 2>&1
+        $cc = & $hostcc -std=c11 -O2 -Wall -Wextra -I $mgdir $mghost $mglib -o $mgexe -lm 2>&1
         if ($LASTEXITCODE -ne 0 -or $cc) {
             Write-Host "FAIL modbus_gateway (host): $cc"
             $fail++
@@ -529,7 +538,7 @@ if ($LASTEXITCODE -ne 0) {
     $mgffuzz = Join-Path $root "modbus_gateway/fuzz.c"
     $mgfexp = Join-Path $root "modbus_gateway/fuzz.expected"
     $mgfexe = Join-Path $mgfdir "fuzz$exeExt"
-    $cc = gcc -std=c11 -O2 -Wall -Wextra -I $mgfdir $mgffuzz $mgflib -o $mgfexe -lm 2>&1
+    $cc = & $hostcc -std=c11 -O2 -Wall -Wextra -I $mgfdir $mgffuzz $mgflib -o $mgfexe -lm 2>&1
     if ($LASTEXITCODE -ne 0 -or $cc) {
         Write-Host "FAIL modbus_gateway_fuzz (gcc): $cc"
         $fail++
@@ -563,13 +572,13 @@ if ($LASTEXITCODE -ne 0) {
 } else {
     $ouc = Join-Path $oudir "updater.c"
     $ouobj = Join-Path $oudir "updater.o"
-    $cc = gcc -std=c11 -O2 -Wall -Wextra -ffreestanding -c $ouc -o $ouobj 2>&1
+    $cc = & $hostcc -std=c11 -O2 -Wall -Wextra -ffreestanding -c $ouc -o $ouobj 2>&1
     if ($LASTEXITCODE -ne 0 -or $cc) {
         Write-Host "FAIL ota_updater (generated C): $cc"
         $fail++
     } else {
         $ouexe = Join-Path $oudir "host$exeExt"
-        $cc = gcc -std=c11 -O2 -Wall -Wextra -I $oudir $ouhost $oulib -o $ouexe -lm 2>&1
+        $cc = & $hostcc -std=c11 -O2 -Wall -Wextra -I $oudir $ouhost $oulib -o $ouexe -lm 2>&1
         if ($LASTEXITCODE -ne 0 -or $cc) {
             Write-Host "FAIL ota_updater (host): $cc"
             $fail++
@@ -601,7 +610,7 @@ if ($LASTEXITCODE -ne 0) {
     $ouffuzz = Join-Path $root "ota_updater/fuzz.c"
     $oufexp = Join-Path $root "ota_updater/fuzz.expected"
     $oufexe = Join-Path $oufdir "fuzz$exeExt"
-    $cc = gcc -std=c11 -O2 -Wall -Wextra -I $oufdir $ouffuzz $ouflib -o $oufexe -lm 2>&1
+    $cc = & $hostcc -std=c11 -O2 -Wall -Wextra -I $oufdir $ouffuzz $ouflib -o $oufexe -lm 2>&1
     if ($LASTEXITCODE -ne 0 -or $cc) {
         Write-Host "FAIL ota_updater_fuzz (gcc): $cc"
         $fail++
@@ -618,6 +627,287 @@ if ($LASTEXITCODE -ne 0) {
             $pass++
         }
     }
+}
+
+# ISO-TP component: classic-CAN ISO 15765-2 framing, flow control and
+# reassembly logic, allocation-free and kernel-profile only.
+$isdir = Join-Path $build "isotp"
+New-Item -ItemType Directory -Path $isdir -Force | Out-Null
+$issrc = Join-Path $proj "lib/isotp.fncx"
+$ishost = Join-Path $root "isotp/host.c"
+$isexp = Join-Path $root "isotp/host.expected"
+$islib = Join-Path $isdir "isotp.a"
+$out = & $fennec lib $issrc -o $islib --kernel 2>&1
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "FAIL isotp (fennec lib): $out"
+    $fail++
+} else {
+    $isc = Join-Path $isdir "isotp.c"
+    $isobj = Join-Path $isdir "isotp.o"
+    $cc = & $hostcc -std=c11 -O2 -Wall -Wextra -ffreestanding -c $isc -o $isobj 2>&1
+    if ($LASTEXITCODE -ne 0 -or $cc) {
+        Write-Host "FAIL isotp (generated C): $cc"
+        $fail++
+    } else {
+        $isexe = Join-Path $isdir "host$exeExt"
+        $cc = & $hostcc -std=c11 -O2 -Wall -Wextra -I $isdir $ishost $islib -o $isexe -lm 2>&1
+        if ($LASTEXITCODE -ne 0 -or $cc) {
+            Write-Host "FAIL isotp (host): $cc"
+            $fail++
+        } else {
+            $actual = Normalize (& $isexe 2>&1 | Out-String)
+            $expected = Normalize (Get-Content -LiteralPath $isexp -Raw)
+            if ($actual -ne $expected) {
+                Write-Host "FAIL isotp (output mismatch)"
+                Write-Host "  expected: '$expected'"
+                Write-Host "  actual:   '$actual'"
+                $fail++
+            } else {
+                Write-Host "ok   isotp"
+                $pass++
+            }
+        }
+    }
+}
+
+# Deterministic fuzz harness for ISO-TP transmit, flow control and receive.
+$isfdir = Join-Path $build "fuzz_isotp"
+New-Item -ItemType Directory -Path $isfdir -Force | Out-Null
+$isflib = Join-Path $isfdir "isotp.a"
+$out = & $fennec lib $issrc -o $isflib --kernel 2>&1
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "FAIL isotp_fuzz (fennec lib): $out"
+    $fail++
+} else {
+    $isfuzz = Join-Path $root "isotp/fuzz.c"
+    $isfexp = Join-Path $root "isotp/fuzz.expected"
+    $isfexe = Join-Path $isfdir "fuzz$exeExt"
+    $cc = & $hostcc -std=c11 -O2 -Wall -Wextra -I $isfdir $isfuzz $isflib -o $isfexe -lm 2>&1
+    if ($LASTEXITCODE -ne 0 -or $cc) {
+        Write-Host "FAIL isotp_fuzz (gcc): $cc"
+        $fail++
+    } else {
+        $actual = Normalize (& $isfexe 2>&1 | Out-String)
+        $expected = Normalize (Get-Content -LiteralPath $isfexp -Raw)
+        if ($actual -ne $expected) {
+            Write-Host "FAIL isotp_fuzz (output mismatch)"
+            Write-Host "  expected: '$expected'"
+            Write-Host "  actual:   '$actual'"
+            $fail++
+        } else {
+            Write-Host "ok   isotp_fuzz"
+            $pass++
+        }
+    }
+}
+
+# Deterministic fuzz harness for classic and CAN FD ISO-TP framing.
+$isfdfdir = Join-Path $build "fuzz_isotp_fd"
+New-Item -ItemType Directory -Path $isfdfdir -Force | Out-Null
+$isfdflib = Join-Path $isfdfdir "isotp.a"
+$out = & $fennec lib $issrc -o $isfdflib --kernel 2>&1
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "FAIL isotp_fd_fuzz (fennec lib): $out"
+    $fail++
+} else {
+    $isfdfuzz = Join-Path $root "isotp/fuzz_fd.c"
+    $isfdfexp = Join-Path $root "isotp/fuzz_fd.expected"
+    $isfdfexe = Join-Path $isfdfdir "fuzz_fd$exeExt"
+    $cc = & $hostcc -std=c11 -O2 -Wall -Wextra -I $isfdfdir $isfdfuzz $isfdflib -o $isfdfexe -lm 2>&1
+    if ($LASTEXITCODE -ne 0 -or $cc) {
+        Write-Host "FAIL isotp_fd_fuzz (gcc): $cc"
+        $fail++
+    } else {
+        $actual = Normalize (& $isfdfexe 2>&1 | Out-String)
+        $expected = Normalize (Get-Content -LiteralPath $isfdfexp -Raw)
+        if ($actual -ne $expected) {
+            Write-Host "FAIL isotp_fd_fuzz (output mismatch)"
+            Write-Host "  expected: '$expected'"
+            Write-Host "  actual:   '$actual'"
+            $fail++
+        } else {
+            Write-Host "ok   isotp_fd_fuzz"
+            $pass++
+        }
+    }
+}
+
+# Integrated OTA installer host example: dual-bank flash, persistent OtaAB
+# records, boot selection, power-loss points, trial boot and rollback.
+$oidir = Join-Path $build "ota_installer"
+New-Item -ItemType Directory -Path $oidir -Force | Out-Null
+$oisrc = Join-Path $proj "examples/ota_updater/updater.fncx"
+$oihost = Join-Path $root "ota_installer/host.c"
+$oiexp = Join-Path $root "ota_installer/host.expected"
+$oilib = Join-Path $oidir "updater.a"
+$out = & $fennec lib $oisrc -o $oilib --kernel 2>&1
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "FAIL ota_installer (fennec lib): $out"
+    $fail++
+} else {
+    $oic = Join-Path $oidir "updater.c"
+    $oiobj = Join-Path $oidir "updater.o"
+    $cc = & $hostcc -std=c11 -O2 -Wall -Wextra -ffreestanding -c $oic -o $oiobj 2>&1
+    if ($LASTEXITCODE -ne 0 -or $cc) {
+        Write-Host "FAIL ota_installer (generated C): $cc"
+        $fail++
+    } else {
+        $oiexe = Join-Path $oidir "host$exeExt"
+        $cc = & $hostcc -std=c11 -O2 -Wall -Wextra -I $oidir $oihost $oilib -o $oiexe -lm 2>&1
+        if ($LASTEXITCODE -ne 0 -or $cc) {
+            Write-Host "FAIL ota_installer (host): $cc"
+            $fail++
+        } else {
+            $actual = Normalize (& $oiexe 2>&1 | Out-String)
+            $expected = Normalize (Get-Content -LiteralPath $oiexp -Raw)
+            if ($actual -ne $expected) {
+                Write-Host "FAIL ota_installer (output mismatch)"
+                Write-Host "  expected: '$expected'"
+                Write-Host "  actual:   '$actual'"
+                $fail++
+            } else {
+                Write-Host "ok   ota_installer"
+                $pass++
+            }
+        }
+    }
+}
+
+# Power-loss host for the NOR dual-bank journal and ota_boot_decide.
+$oiplhost = Join-Path $root "ota_installer/powerloss.c"
+$oipl_exp = Join-Path $root "ota_installer/powerloss.expected"
+$oipl_exe = Join-Path $oidir "powerloss$exeExt"
+$cc = & $hostcc -std=c11 -O2 -Wall -Wextra -I $oidir $oiplhost $oilib -o $oipl_exe -lm 2>&1
+if ($LASTEXITCODE -ne 0 -or $cc) {
+    Write-Host "FAIL ota_installer_powerloss (gcc): $cc"
+    $fail++
+} else {
+    $actual = Normalize (& $oipl_exe 2>&1 | Out-String)
+    $expected = Normalize (Get-Content -LiteralPath $oipl_exp -Raw)
+    if ($actual -ne $expected) {
+        Write-Host "FAIL ota_installer_powerloss (output mismatch)"
+        Write-Host "  expected: '$expected'"
+        Write-Host "  actual:   '$actual'"
+        $fail++
+    } else {
+        Write-Host "ok   ota_installer_powerloss"
+        $pass++
+    }
+}
+
+# End-to-end OTA over ISO-TP: classic CAN + CAN FD links, flow control,
+# COBS/SLIP framing, updater, policy validation and A/B staging.
+$oi2dir = Join-Path $build "ota_isotp"
+New-Item -ItemType Directory -Path $oi2dir -Force | Out-Null
+$oi2src = Join-Path $proj "examples/ota_updater/updater.fncx"
+$oi2isrc = Join-Path $proj "lib/isotp.fncx"
+$oi2host = Join-Path $root "ota_isotp/host.c"
+$oi2exp = Join-Path $root "ota_isotp/host.expected"
+$oi2ilib = Join-Path $oi2dir "isotp.a"
+$oi2ulib = Join-Path $oi2dir "updater.a"
+$oi2out1 = & $fennec lib $oi2isrc -o $oi2ilib --kernel 2>&1
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "FAIL ota_isotp (isotp lib): $oi2out1"
+    $fail++
+} else {
+    $oi2out2 = & $fennec lib $oi2src -o $oi2ulib --kernel 2>&1
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "FAIL ota_isotp (updater lib): $oi2out2"
+        $fail++
+    } else {
+        $oi2exe = Join-Path $oi2dir "host$exeExt"
+        $cc = & $hostcc -std=c11 -O2 -Wall -Wextra -I $oi2dir $oi2host $oi2ilib $oi2ulib -o $oi2exe -lm 2>&1
+        if ($LASTEXITCODE -ne 0 -or $cc) {
+            Write-Host "FAIL ota_isotp (gcc): $cc"
+            $fail++
+        } else {
+            $actual = Normalize (& $oi2exe 2>&1 | Out-String)
+            $expected = Normalize (Get-Content -LiteralPath $oi2exp -Raw)
+            if ($actual -ne $expected) {
+                Write-Host "FAIL ota_isotp (output mismatch)"
+                Write-Host "  expected: '$expected'"
+                Write-Host "  actual:   '$actual'"
+                $fail++
+            } else {
+                Write-Host "ok   ota_isotp"
+                $pass++
+            }
+        }
+    }
+}
+
+# Signed OTA policy verification over the kernel-profile OTA library.
+$oadir = Join-Path $build "ota_auth"
+New-Item -ItemType Directory -Path $oadir -Force | Out-Null
+$oalib = Join-Path $oadir "ota.a"
+$oaout = & $fennec lib (Join-Path $proj "lib/ota.fncx") -o $oalib --kernel 2>&1
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "FAIL ota_auth (fennec lib): $oaout"
+    $fail++
+} else {
+    $oaexe = Join-Path $oadir "host$exeExt"
+    $cc = & $hostcc -std=c11 -O2 -Wall -Wextra -I $oadir (Join-Path $root "ota_auth/host.c") $oalib -o $oaexe -lm 2>&1
+    if ($LASTEXITCODE -ne 0 -or $cc) {
+        Write-Host "FAIL ota_auth (gcc): $cc"
+        $fail++
+    } else {
+        $actual = Normalize (& $oaexe 2>&1 | Out-String)
+        $expected = Normalize (Get-Content -LiteralPath (Join-Path $root "ota_auth/host.expected") -Raw)
+        if ($actual -ne $expected) {
+            Write-Host "FAIL ota_auth (output mismatch)"
+            Write-Host "  expected: '$expected'"
+            Write-Host "  actual:   '$actual'"
+            $fail++
+        } else {
+            Write-Host "ok   ota_auth"
+            $pass++
+        }
+    }
+}
+
+# C ABI library round trip and `ffi` risk report.
+$exdir = Join-Path $build "extern_abi"
+New-Item -ItemType Directory -Path $exdir -Force | Out-Null
+$exsrc = Join-Path $root "extern_abi/bridge.fncx"
+$exlib = Join-Path $exdir "bridge.a"
+$exout = & $fennec lib $exsrc -o $exlib 2>&1
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "FAIL extern_abi (fennec lib): $exout"
+    $fail++
+} else {
+    $exexe = Join-Path $exdir "host$exeExt"
+    $cc = & $hostcc -std=c11 -Wall -Wextra -I $exdir (Join-Path $root "extern_abi/host.c") $exlib -o $exexe -lm 2>&1
+    if ($LASTEXITCODE -ne 0 -or $cc) {
+        Write-Host "FAIL extern_abi (gcc): $cc"
+        $fail++
+    } else {
+        $actual = Normalize (& $exexe 2>&1 | Out-String)
+        $expected = Normalize (Get-Content -LiteralPath (Join-Path $root "extern_abi/host.expected") -Raw)
+        if ($actual -ne $expected) {
+            Write-Host "FAIL extern_abi (output mismatch)"
+            Write-Host "  expected: '$expected'"
+            Write-Host "  actual:   '$actual'"
+            $fail++
+        } else {
+            Write-Host "ok   extern_abi"
+            $pass++
+        }
+    }
+}
+
+$ffiOut = & $fennec ffi $exsrc 2>&1 | Out-String
+$ffiOk = ($LASTEXITCODE -eq 0) -and ($ffiOut -match 'ffi summary extern=3 export=6 structs=1 risky=8')
+$ffiPrevEap = $ErrorActionPreference
+$ErrorActionPreference = "Continue"
+& $fennec ffi $exsrc --strict 2>$null | Out-Null
+$ffiStrict = $LASTEXITCODE
+$ErrorActionPreference = $ffiPrevEap
+if ($ffiOk -and $ffiStrict -ne 0) {
+    Write-Host "ok   ffi_report"
+    $pass++
+} else {
+    Write-Host "FAIL ffi_report (summary or --strict exit code)"
+    $fail++
 }
 
 Write-Host ""

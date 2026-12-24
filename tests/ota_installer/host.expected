@@ -1,0 +1,20 @@
+factory_boot ok=1 event=stable slot=0 active=0 state=0 ver=1 floor=1 mask=1 boot_slot=0 trial=0
+install_old prep=0 err=9 payload=60 meta_unchanged=1
+receive_v2 wire=142 payload=124 prep=1 fwlen=96 fwcrc=dd5fca40
+install_v2 rc=0 target=1 fwlen=96 fwcrc=dd5fca40
+crash_after_begin ok=1 event=stable slot=0 active=0 state=0 ver=1 floor=1 mask=1 boot_slot=0 trial=0
+crash_partial_erase ok=1 event=stable slot=0 active=0 state=0 ver=1 floor=1 mask=1 boot_slot=0 trial=0
+crash_before_trial_record ok=1 event=stable slot=0 active=0 state=0 ver=1 floor=1 mask=1 boot_slot=0 trial=0
+trial_bad_image ok=1 event=rollback_bad_image slot=0 active=0 state=0 ver=1 floor=1 mask=1 boot_slot=0 trial=0
+trial_first_boot ok=1 event=trial slot=1 active=1 state=3 ver=2 floor=1 mask=3 boot_slot=1 trial=1
+trial_failure_rollback ok=1 event=rollback slot=0 active=0 state=0 ver=1 floor=1 mask=1 boot_slot=0 trial=0
+v2_trial_boot ok=1 event=trial slot=1 active=1 state=3 ver=2 floor=1 mask=3 boot_slot=1 trial=1
+confirm_v2 rc=0
+v2_confirmed_boot ok=1 event=stable slot=1 active=1 state=0 ver=2 floor=2 mask=3 boot_slot=1 trial=0
+idle_rollback_blocked ok=0 err=6 active=1
+receive_v3 wire=174 payload=156 prep=1 fwlen=128 fwcrc=f12f217f
+install_v3 rc=0 target=0 fwlen=128 fwcrc=f12f217f
+v3_trial_boot ok=1 event=trial slot=0 active=0 state=3 ver=3 floor=2 mask=3 boot_slot=0 trial=1
+v3_failure_rollback ok=1 event=rollback slot=1 active=1 state=0 ver=2 floor=2 mask=2 boot_slot=1 trial=0
+v2_after_v3_rollback ok=1 event=stable slot=1 active=1 state=0 ver=2 floor=2 mask=2 boot_slot=1 trial=0
+ota_installer host checks=22 failures=0

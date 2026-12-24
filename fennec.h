@@ -107,6 +107,8 @@ struct Expr {
     int is_fn_ref;   /* EX_IDENT naming a function (takes its address) */
     int is_named_const; /* EX_IDENT naming a top-level const or global */
     int ref_loan_id; /* semantic: loan authorising a reference value */
+    int prov_local;  /* semantic: local/parameter slice provenance bits */
+    int prov_arena;  /* semantic: arena depth this value may be allocated in */
     union {
         long long ival;
         double dval;

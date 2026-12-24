@@ -515,7 +515,10 @@ void fennec_generate_header_opts(Program *prog, const char *header_path,
     }
     if (prog->nenums) fputc('\n', out);
 
-    fputs("typedef struct { void *data; int32_t len; } F_slice;\n\n", out);
+    fputs("#ifndef FENNEC_COMMON_F_SLICE\n"
+          "#define FENNEC_COMMON_F_SLICE\n"
+          "typedef struct { void *data; int32_t len; } F_slice;\n"
+          "#endif\n\n", out);
 
     for (int i = 0; i < g.nfns; i++) {
         Type *ft = g.fns[i];
@@ -541,6 +544,7 @@ void fennec_generate_header_opts(Program *prog, const char *header_path,
     for (int i = 0; i < g.nresults; i++) {
         Type *rt = g.results[i];
         char *nm = result_name(rt);
+        fprintf(out, "#ifndef FENNEC_TYPEDEF_%s\n#define FENNEC_TYPEDEF_%s\n", nm, nm);
         fprintf(out, "typedef struct { int32_t ok;");
         if (rt->elem->kind == TY_ARRAY) {
             char *et = ctype(rt->elem->elem);
@@ -556,7 +560,7 @@ void fennec_generate_header_opts(Program *prog, const char *header_path,
             char *er = ctype(rt->err);
             fprintf(out, " %s err;", er);
         }
-        fprintf(out, " } %s;\n", nm);
+        fprintf(out, " } %s;\n#endif\n", nm);
     }
     if (g.nresults) fputc('\n', out);
 

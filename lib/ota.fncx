@@ -1,3 +1,5 @@
+import "sha256"
+
 enum OtaError |>
     TooShort
     BadMagic
@@ -14,6 +16,10 @@ const OTA_TLV_HW_ID: u16 = 1
 const OTA_TLV_IMAGE_VERSION: u16 = 2
 const OTA_TLV_ROLLBACK_FLOOR: u16 = 3
 const OTA_TLV_FIRMWARE: u16 = 4
+const OTA_TLV_SIGNATURE: u16 = 5
+const OTA_SIGNATURE_KEY_ID_LEN: i32 = 4
+const OTA_SIGNATURE_TAG_LEN: i32 = 32
+const OTA_SIGNATURE_VALUE_LEN: i32 = 36
 
 enum OtaPolicyError |>
     BadTlv
@@ -28,6 +34,15 @@ enum OtaPolicyError |>
     VersionNotNewer
     RollbackFloorTooLow
     RollbackFloorAboveVersion
+    MissingSignature
+    WrongKey
+    BadSignature
+<|
+
+struct OtaAuth |>
+    key_id: u32
+    key: slice<u8>
+    required: i32
 <|
 
 struct OtaDevice |>
@@ -281,4 +296,52 @@ func ota_policy_check(slice<u8> payload, u16 header_flags, OtaDevice device) -> 
     if rfloor < device.rollback_floor |> return Err(OtaPolicyError.RollbackFloorTooLow) <|
     if rfloor > ver |> return Err(OtaPolicyError.RollbackFloorAboveVersion) <|
     return Ok(OtaPolicyInfo{ hw_id: hw, version: ver, rollback_floor: rfloor, firmware: fw })
+<|
+
+func ota_signature_tag_ok(slice<u8> key, slice<u8> payload, i32 sig_off, i32 sig_end, slice<u8> tag) -> i32 |>
+    unsafe |>
+        let hc: HmacSha256 = hmac_sha256_new(key)
+        hmac_sha256_update(&hc, payload[0..sig_off])
+        hmac_sha256_update(&hc, payload[sig_end..len(payload)])
+        let got: array<u8, 32> = [0 as u8; 32]
+        let hr: Result<i32, HashError> = hmac_sha256_final(&hc, got[0..32])
+        if !hr.ok |> return 0 <|
+        return sha256_ct_equal(got[0..32], tag)
+    <|
+<|
+
+func ota_policy_verify(slice<u8> payload, u16 header_flags, OtaDevice device, OtaAuth auth) -> Result<OtaPolicyInfo, OtaPolicyError> |>
+    let info: OtaPolicyInfo = ota_policy_check(payload, header_flags, device)?
+    let n: i32 = len(payload)
+    let off: i32 = 0
+    let seen_sig: i32 = 0
+    let sig_off: i32 = 0
+    let sig_end: i32 = 0
+    let sig: slice<u8> = payload
+    while off < n |>
+        match ota_entry_at(payload, off) |>
+            Ok(e) => |>
+                if e.kind == OTA_TLV_SIGNATURE |>
+                    if seen_sig != 0 |> return Err(OtaPolicyError.DuplicateKind) <|
+                    seen_sig = 1
+                    sig_off = off
+                    sig_end = e.next
+                    sig = e.value
+                <|
+                off = e.next
+            <|
+            Err(_) => |> return Err(OtaPolicyError.BadTlv) <|
+        <|
+    <|
+    if seen_sig == 0 |>
+        if auth.required != 0 |> return Err(OtaPolicyError.MissingSignature) <|
+        return Ok(info)
+    <|
+    if len(sig) != OTA_SIGNATURE_VALUE_LEN |> return Err(OtaPolicyError.BadSignature) <|
+    if ota_u32le(sig, 0) != auth.key_id |> return Err(OtaPolicyError.WrongKey) <|
+    let tag: slice<u8> = sig[OTA_SIGNATURE_KEY_ID_LEN..OTA_SIGNATURE_KEY_ID_LEN + OTA_SIGNATURE_TAG_LEN]
+    if ota_signature_tag_ok(auth.key, payload, sig_off, sig_end, tag) == 0 |>
+        return Err(OtaPolicyError.BadSignature)
+    <|
+    return Ok(info)
 <|

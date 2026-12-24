@@ -501,3 +501,78 @@ func ota_ab_import(slice<u8> rec) -> Result<OtaAB, OtaAbError> |>
         stage_hw: shw
     })
 <|
+
+struct OtaBoot |>
+    action: i32
+    slot: i32
+    boot_slot: i32
+    trial_started: i32
+    persist: i32
+    active: i32
+    state: i32
+    ver: u32
+    rollback_floor: u32
+    mask: i32
+<|
+
+func ota_boot_result(ptr<OtaAB> ab, i32 action, i32 slot, i32 boot_slot, i32 trial_started, i32 persist) -> OtaBoot |>
+    return OtaBoot{
+        action: action,
+        slot: slot,
+        boot_slot: boot_slot,
+        trial_started: trial_started,
+        persist: persist,
+        active: ota_ab_active(ab),
+        state: ota_ab_state(ab),
+        ver: ota_ab_active_version(ab),
+        rollback_floor: ota_ab_rollback_floor(ab),
+        mask: ota_ab_valid_mask(ab)
+    }
+<|
+
+func ota_boot_decide(ptr<OtaAB> ab, i32 boot_slot, i32 active_ok, i32 other_ok, i32 stage_ok, i32 trial_started) -> Result<OtaBoot, OtaAbError> |>
+    unsafe |>
+        if boot_slot != 0 && boot_slot != 1 |> return Err(OtaAbError.BadSlot) <|
+        let st: i32 = ab.state
+        if st == 3 |>
+            let active: i32 = ab.active
+            if trial_started != 0 |>
+                let rr: Result<i32, OtaAbError> = ota_ab_rollback(ab)
+                if !rr.ok |> return Err(rr.err) <|
+                let ns: i32 = ab.active
+                return Ok(ota_boot_result(ab, 3, ns, ns, 0, 1))
+            <|
+            if active_ok == 0 || stage_ok == 0 |>
+                let rr: Result<i32, OtaAbError> = ota_ab_rollback(ab)
+                if !rr.ok |> return Err(rr.err) <|
+                let ns: i32 = ab.active
+                return Ok(ota_boot_result(ab, 4, ns, ns, 0, 1))
+            <|
+            return Ok(ota_boot_result(ab, 2, active, active, 1, 0))
+        <|
+        if st == 0 |>
+            let active: i32 = ab.active
+            if active_ok != 0 |>
+                let act: i32 = 0
+                if boot_slot != active |> act = 1 <|
+                return Ok(ota_boot_result(ab, act, active, active, 0, 0))
+            <|
+            let other: i32 = 1 - active
+            if other_ok == 0 |>
+                return Ok(ota_boot_result(ab, 5, -1, boot_slot, 0, 0))
+            <|
+            let bit: i32 = 1 << other
+            if (ab.valid_mask & bit) == 0 |>
+                return Ok(ota_boot_result(ab, 5, -1, boot_slot, 0, 0))
+            <|
+            if ota_ab_version(ab, other) < ab.rollback_floor |>
+                return Ok(ota_boot_result(ab, 5, -1, boot_slot, 0, 0))
+            <|
+            let rr: Result<i32, OtaAbError> = ota_ab_rollback(ab)
+            if !rr.ok |> return Ok(ota_boot_result(ab, 5, -1, boot_slot, 0, 0)) <|
+            let ns: i32 = ab.active
+            return Ok(ota_boot_result(ab, 3, ns, ns, 0, 1))
+        <|
+        return Err(OtaAbError.InvalidState)
+    <|
+<|

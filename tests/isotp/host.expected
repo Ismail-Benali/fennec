@@ -1,0 +1,42 @@
+tx_nospace ok=0 err=5 state=0
+sf_frame=051122334455cccc
+sf_tx ok=1 val=2 state=3 offset=5
+sf_tx_again ok=0 err=0
+sf_rx ok=1 val=2 state=2 len=5 bytes=11,22,33,44,55
+sf_rx_again ok=0 err=0
+sf_zero err=2 state=0
+sf_nospace err=5 state=0
+short_frame err=1 state=0
+ff_frame=101b000102030405
+ff ok=1 val=1 state=1 offset=6 sn=1
+before_fc ok=0 err=6
+fc_cts=300210cccccccccc
+flow_cts ok=1 val=1 state=2 bs=2 rem=2 stmin=16
+cf1_frame=21060708090a0b0c
+cf1 ok=1 val=1 state=2 offset=13 rem=1
+cf2_frame=220d0e0f10111213
+cf2 ok=1 val=1 state=1 offset=20 rem=0
+block_wait ok=0 err=6
+fc_wait=3100005555555555
+flow_wait ok=1 val=0 state=1
+cf3_frame=231415161718191a
+cf3 ok=1 val=2 state=3 offset=27 sn=4
+bad_fc_len err=8 state=4
+fc_overflow err=7 state=4
+fc_bad_status err=8 state=4
+fc_early err=0
+rx_multi ev=1,1,1,2 st=1,1,1,2 got=6,13,20,27 match=1
+rx_seq_err err=3 state=3
+rx_fc_unexpected err=1 state=3
+rx_nospace err=5 state=0
+wrap_roundtrip frames=19 flows=4 waits=2 complete=1 failed=0 match=1 txstate=3 rxstate=2
+stmin_us z=0 ms1=1000 ms127=127000 us100=100 us900=900 r80=127000 rff=127000
+fd_sf12 ok=1 val=2 b0=00 b1=0a d0=30 d9=39 state=3
+fd_sf12_rx ok=1 val=2 len=10 match=1 state=2
+fd_ff16 ok=1 val=1 b0=10 b1=28 d0=40 d13=4d state=1
+fd40 ok=1 val=2 rxstate=2 match=1
+fd_ff_over_sf err=2 state=0
+fd_ff32 ok=1 val=1 hdr=100000001004 d0=05 d57=78
+fd_big frames=66 ok=1 events=1 txstate=3 rxstate=2 total=4100 match=1
+fc_tx first ok=1 val=1 frame=3002f355 pending=0 sent=1
+isotp host checks=80 failures=0

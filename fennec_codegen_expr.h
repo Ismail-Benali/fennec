@@ -93,14 +93,14 @@ static char *gen_builtin(CG *g, Expr *e, int *handled) {
         Type *at = a[0]->vtype;
         if (at->kind == TY_STRING) {
             g->rt_strlen = 1;
-            return fmt("((int)strlen(%s))", gen_expr(g, a[0]));
+            return fmt("((int32_t)__fennec_strlen(%s))", gen_expr(g, a[0]));
         }
         if (at->kind == TY_ARRAY) return fmt("%d", at->len);
         return fmt("((int)(%s).len)", gen_expr(g, a[0]));
     }
     if (!strcmp(name, "abs")) { g->rt_math = 1; return fmt("((int)fabs((double)(%s)))", gen_expr(g, a[0])); }
     if (!strcmp(name, "rand")) { g->rt_rand = 1; return xstrdup("rand()"); }
-    if (!strcmp(name, "ord")) { g->rt_ord = 1; return fmt("__fennec_ord(%s)", gen_expr(g, a[0])); }
+    if (!strcmp(name, "ord")) { g->rt_ord = 1; g->rt_error = 1; return fmt("__fennec_ord(%s)", gen_expr(g, a[0])); }
     if (!strcmp(name, "chr")) {
         g->rt_chr = 1; g->rt_alloc = 1; g->rt_error = 1;
         return fmt("__fennec_chr(%s)", gen_expr(g, a[0]));

@@ -180,10 +180,20 @@ static void gen_stmt(CG *g, Stmt *s) {
             if (s->u.fr.is_range) {
                 char *from = gen_expr(g, s->u.fr.from);
                 char *to = gen_expr(g, s->u.fr.to);
-                fprintf(g->out, "    for (int32_t %s = %s; %s < %s; %s++) {\n",
-                        s->u.fr.var, from, s->u.fr.var, to, s->u.fr.var);
+                g->rt_error = 1;
+                fprintf(g->out,
+                        "    { int64_t __fennec_from = (int64_t)(%s); int64_t __fennec_to = (int64_t)(%s);\n",
+                        from, to);
+                fprintf(g->out,
+                        "    if (__fennec_from < (-2147483647LL - 1) || __fennec_from > 2147483647LL || "
+                        "__fennec_to < (-2147483647LL - 1) || __fennec_to > 2147483647LL) "
+                        "__fennec_runtime_error(\"for-range bounds out of range\", %d);\n",
+                        s->line);
+                fprintf(g->out,
+                        "    for (int32_t %s = (int32_t)__fennec_from; %s < (int32_t)__fennec_to; %s++) {\n",
+                        s->u.fr.var, s->u.fr.var, s->u.fr.var);
                 for (int i = 0; i < s->u.fr.n; i++) gen_stmt(g, s->u.fr.body[i]);
-                fprintf(g->out, "    }\n");
+                fprintf(g->out, "    } }\n");
                 break;
             }
             char *coll = gen_expr(g, s->u.fr.coll);

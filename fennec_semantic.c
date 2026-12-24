@@ -148,7 +148,15 @@ typedef struct {
     Type *type;
     int id;        /* unique id for loan tracking */
     int ref_loan;  /* loan id authorising this reference variable, -1 if none */
+    int prov_local;  /* slice provenance stored in this variable */
+    int prov_arena;  /* arena depth of allocation stored in this variable */
+    int arena_depth; /* arena nesting depth where this variable was declared */
 } Sym;
+
+#define PROV_LOCAL_STORAGE 1
+#define PROV_LOCAL_SLICE   2
+#define PROV_PARAM_SLICE   4
+#define PROV_ALL           7
 
 typedef struct {
     int active;
@@ -176,6 +184,7 @@ typedef struct {
     int switch_depth;
     int unsafe_depth;
     int kernel_mode;
+    int arena_depth;
 } Ctx;
 
 /* ------------------------------------------------------------------ */
@@ -306,6 +315,9 @@ static Sym *sym_add(Ctx *c, const char *name, Type *t, int line) {
     s->type = t;
     s->id = ++c->next_sym_id;
     s->ref_loan = -1;
+    s->prov_local = 0;
+    s->prov_arena = 0;
+    s->arena_depth = c->arena_depth;
     return s;
 }
 
@@ -319,6 +331,112 @@ static StructDef *find_struct(Ctx *c, const char *name) {
     for (int i = 0; i < c->prog->nstructs; i++)
         if (!strcmp(c->prog->structs[i]->name, name)) return c->prog->structs[i];
     return NULL;
+}
+
+static int type_carries_prov(Ctx *c, Type *t, int depth) {
+    if (!t || depth > 32) return 0;
+    switch (t->kind) {
+        case TY_STRING:
+        case TY_SLICE:
+            return 1;
+        case TY_ARRAY:
+        case TY_RESULT:
+            return type_carries_prov(c, t->elem, depth + 1) ||
+                   (t->kind == TY_RESULT && type_carries_prov(c, t->err, depth + 1));
+        case TY_STRUCT: {
+            StructDef *sd = find_struct(c, t->name);
+            if (!sd) return 1;
+            for (int i = 0; i < sd->nfields; i++)
+                if (type_carries_prov(c, sd->fields[i].type, depth + 1))
+                    return 1;
+            return 0;
+        }
+        default:
+            return 0;
+    }
+}
+
+static int type_has_string(Ctx *c, Type *t, int depth) {
+    if (!t || depth > 32) return 0;
+    switch (t->kind) {
+        case TY_STRING:
+            return 1;
+        case TY_ARRAY:
+        case TY_SLICE:
+        case TY_RESULT:
+            return type_has_string(c, t->elem, depth + 1) ||
+                   (t->kind == TY_RESULT && type_has_string(c, t->err, depth + 1));
+        case TY_STRUCT: {
+            StructDef *sd = find_struct(c, t->name);
+            if (!sd) return 0;
+            for (int i = 0; i < sd->nfields; i++)
+                if (type_has_string(c, sd->fields[i].type, depth + 1))
+                    return 1;
+            return 0;
+        }
+        default:
+            return 0;
+    }
+}
+
+static int type_has_slice(Ctx *c, Type *t, int depth) {
+    if (!t || depth > 32) return 0;
+    switch (t->kind) {
+        case TY_SLICE:
+            return 1;
+        case TY_ARRAY:
+        case TY_RESULT:
+            return type_has_slice(c, t->elem, depth + 1) ||
+                   (t->kind == TY_RESULT && type_has_slice(c, t->err, depth + 1));
+        case TY_STRUCT: {
+            StructDef *sd = find_struct(c, t->name);
+            if (!sd) return 0;
+            for (int i = 0; i < sd->nfields; i++)
+                if (type_has_slice(c, sd->fields[i].type, depth + 1))
+                    return 1;
+            return 0;
+        }
+        default:
+            return 0;
+    }
+}
+
+static void check_escape(Ctx *c, Expr *e, Type *target, int target_depth,
+                         int global_target, int line, const char *where) {
+    if (!e || !type_carries_prov(c, target, 0)) return;
+    if (e->prov_local & PROV_LOCAL_SLICE)
+        fennec_error(line, 1, c->file,
+                     "%s would let a slice escape the local storage it points to",
+                     where);
+    if (e->prov_arena > target_depth)
+        fennec_error(line, 1, c->file,
+                     "%s would let an arena-allocated value escape its arena block",
+                     where);
+    if (global_target && (e->prov_local & PROV_PARAM_SLICE))
+        fennec_error(line, 1, c->file,
+                     "%s would store a slice of caller-owned input outside the function",
+                     where);
+}
+
+static Sym *lvalue_root_sym(Ctx *c, Expr *e) {
+    if (!e) return NULL;
+    switch (e->kind) {
+        case EX_IDENT:
+            return sym_find(c, e->u.name);
+        case EX_FIELD:
+            if (e->u.field.base && e->u.field.base->vtype &&
+                e->u.field.base->vtype->kind != TY_PTR &&
+                e->u.field.base->vtype->kind != TY_NULL)
+                return lvalue_root_sym(c, e->u.field.base);
+            return NULL;
+        case EX_INDEX:
+            if (e->u.index.base && e->u.index.base->vtype &&
+                e->u.index.base->vtype->kind == TY_ARRAY)
+                return lvalue_root_sym(c, e->u.index.base);
+            return NULL;
+        default:
+            return NULL;
+    }
 }
 
 static EnumDef *find_enum(Ctx *c, const char *name) {
@@ -748,6 +866,8 @@ static Type *check_expr_expected(Ctx *c, Expr *e, Type *expected) {
             fennec_error(e->line, 1, c->file, "%s() takes 1 argument", what);
         Type *payload = is_ok ? expected->elem : expected->err;
         check_expr_expected(c, e->u.call.args[0], payload);
+        e->prov_local = e->u.call.args[0]->prov_local;
+        e->prov_arena = e->u.call.args[0]->prov_arena;
         e->vtype = expected;
         return e->vtype;
     }
@@ -783,6 +903,11 @@ static Type *check_array_literal(Ctx *c, Expr *e) {
         fennec_error(e->line, 1, c->file, "unsupported array element type");
     if (is_ref_kind(elem))
         fennec_error(e->line, 1, c->file, "arrays of references are not supported");
+    for (int i = 0; i < e->u.arr.n; i++) {
+        e->prov_local |= e->u.arr.items[i]->prov_local & (PROV_LOCAL_SLICE | PROV_PARAM_SLICE);
+        if (e->u.arr.items[i]->prov_arena > e->prov_arena)
+            e->prov_arena = e->u.arr.items[i]->prov_arena;
+    }
     e->vtype = type_array(elem, len);
     return e->vtype;
 }
@@ -793,6 +918,29 @@ static void check_format_args(Ctx *c, Expr **args, int n, int line,
 static void kernel_forbid(Ctx *c, int line, const char *what, const char *why) {
     fennec_error(line, 1, c->file,
                  "'%s' is not available in the kernel profile (%s)", what, why);
+}
+
+static void call_prov(Ctx *c, Expr *e, Type *ret, int reject_arena_args,
+                      int may_alloc_in_arena) {
+    int n = e->u.call.nargs;
+    if (reject_arena_args) {
+        for (int i = 0; i < n; i++)
+            if (e->u.call.args[i]->prov_arena > 0)
+                fennec_error(e->line, 1, c->file,
+                             "arena-allocated argument passed to '%s()'; the "
+                             "callee may retain it past the arena block",
+                             e->u.call.name);
+    }
+    if (!type_carries_prov(c, ret, 0)) return;
+    for (int i = 0; i < n; i++) {
+        e->prov_local |= e->u.call.args[i]->prov_local &
+                         (PROV_LOCAL_SLICE | PROV_PARAM_SLICE);
+        if (e->u.call.args[i]->prov_arena > e->prov_arena)
+            e->prov_arena = e->u.call.args[i]->prov_arena;
+    }
+    if (may_alloc_in_arena && c->arena_depth > 0 && type_has_string(c, ret, 0) &&
+        e->prov_arena < c->arena_depth)
+        e->prov_arena = c->arena_depth;
 }
 
 static Type *check_call(Ctx *c, Expr *e) {
@@ -856,6 +1004,15 @@ static Type *check_call(Ctx *c, Expr *e) {
                 check_expr_expected(c, e->u.call.args[i], f->params[i].type);
         }
         e->vtype = f->ret ? f->ret : type_int(32, 1);
+        if (f->is_extern)
+            for (int i = 0; i < n; i++)
+                if (e->u.call.args[i]->prov_local &
+                    (PROV_LOCAL_SLICE | PROV_PARAM_SLICE))
+                    fennec_error(e->line, 1, c->file,
+                                 "extern function '%s' must not receive a slice "
+                                 "whose backing storage cannot outlive the call",
+                                 name);
+        call_prov(c, e, e->vtype, 1, !f->is_extern);
         return e->vtype;
     }
 
@@ -872,6 +1029,7 @@ static Type *check_call(Ctx *c, Expr *e) {
             check_expr_expected(c, e->u.call.args[i], ft->params[i]);
         e->u.call.is_indirect = 1;
         e->vtype = ft->ret;
+        call_prov(c, e, e->vtype, 1, 1);
         return e->vtype;
     }
 
@@ -1012,6 +1170,7 @@ static Type *check_call(Ctx *c, Expr *e) {
         Type *at = check_expr(c, e->u.call.args[0]);
         if (!is_int(at)) fennec_error(e->line, 1, c->file, "chr() expects an int");
         e->vtype = type_string();
+        if (c->arena_depth > 0) e->prov_arena = c->arena_depth;
         return e->vtype;
     }
     if (!strcmp(name, "hex") || !strcmp(name, "unhex") ||
@@ -1020,6 +1179,7 @@ static Type *check_call(Ctx *c, Expr *e) {
         Type *at = check_expr(c, e->u.call.args[0]);
         if (!is_string(at)) fennec_error(e->line, 1, c->file, "%s() expects a string", name);
         e->vtype = type_string();
+        if (c->arena_depth > 0) e->prov_arena = c->arena_depth;
         return e->vtype;
     }
     if (!strcmp(name, "read_file")) {
@@ -1027,6 +1187,7 @@ static Type *check_call(Ctx *c, Expr *e) {
         Type *at = check_expr(c, e->u.call.args[0]);
         if (!is_string(at)) fennec_error(e->line, 1, c->file, "read_file() expects a path string");
         e->vtype = type_string();
+        if (c->arena_depth > 0) e->prov_arena = c->arena_depth;
         return e->vtype;
     }
     if (!strcmp(name, "write_file")) {
@@ -1163,6 +1324,10 @@ static Type *check_expr(Ctx *c, Expr *e) {
                 return e->vtype;
             }
             e->vtype = s->type;
+            e->prov_local = s->prov_local;
+            e->prov_arena = s->prov_arena;
+            if (s->type->kind == TY_ARRAY || s->type->kind == TY_STRUCT)
+                e->prov_local |= PROV_LOCAL_STORAGE;
             if (is_ref_kind(s->type)) {
                 e->ref_loan_id = s->ref_loan;
             } else if (c->defer_access == 0) {
@@ -1315,6 +1480,24 @@ static Type *check_expr(Ctx *c, Expr *e) {
                 }
                 check_write_expr(c, l, e->line);
                 check_expr_expected(c, e->u.bin.r, lt);
+                Expr *rhs = e->u.bin.r;
+                Sym *root = lvalue_root_sym(c, l);
+                check_escape(c, rhs, lt, root ? root->arena_depth : 0,
+                             root == NULL, e->line, "assignment");
+                if (root) {
+                    if (l->kind == EX_IDENT) {
+                        root->prov_local = rhs->prov_local &
+                                           (PROV_LOCAL_SLICE | PROV_PARAM_SLICE);
+                        root->prov_arena = rhs->prov_arena;
+                    } else {
+                        root->prov_local |= rhs->prov_local &
+                                            (PROV_LOCAL_SLICE | PROV_PARAM_SLICE);
+                        if (rhs->prov_arena > root->prov_arena)
+                            root->prov_arena = rhs->prov_arena;
+                    }
+                }
+                e->prov_local = rhs->prov_local;
+                e->prov_arena = rhs->prov_arena;
                 e->vtype = lt;
                 return e->vtype;
             }
@@ -1327,9 +1510,10 @@ static Type *check_expr(Ctx *c, Expr *e) {
                     fennec_error(e->line, 1, c->file, "cannot mix a string and a number");
                 if (op == TK_PLUS) {
                     if (c->kernel_mode)
-                        kernel_forbid(c, e->line, "string +",
-                                      "string concatenation requires the runtime arena");
+                    kernel_forbid(c, e->line, "string +",
+                                  "string concatenation requires the runtime arena");
                     e->vtype = type_string();
+                    if (c->arena_depth > 0) e->prov_arena = c->arena_depth;
                     return e->vtype;
                 }
                 if (op == TK_EQ || op == TK_NEQ || op == TK_LT || op == TK_LE ||
@@ -1458,6 +1642,8 @@ static Type *check_expr(Ctx *c, Expr *e) {
             if (!e->u.index.base->vtype->elem)
                 fennec_error(e->line, 1, c->file, "internal: array without element type");
             e->vtype = bt->elem;
+            e->prov_local = e->u.index.base->prov_local;
+            e->prov_arena = e->u.index.base->prov_arena;
             if (c->defer_access == 0) {
                 Target tg;
                 if (target_of_lvalue(c, e, &tg))
@@ -1475,6 +1661,13 @@ static Type *check_expr(Ctx *c, Expr *e) {
             if (!is_int(lo) || !is_int(hi))
                 fennec_error(e->line, 1, c->file, "slice bounds must be integers");
             e->vtype = type_slice(bt->elem);
+            int bp = e->u.slice.base->prov_local;
+            e->prov_local = 0;
+            if (bp & (PROV_LOCAL_STORAGE | PROV_LOCAL_SLICE))
+                e->prov_local |= PROV_LOCAL_SLICE;
+            if (bp & PROV_PARAM_SLICE)
+                e->prov_local |= PROV_PARAM_SLICE;
+            e->prov_arena = e->u.slice.base->prov_arena;
             if (c->defer_access == 0) {
                 Target tg;
                 if (target_of_lvalue(c, e->u.slice.base, &tg))
@@ -1502,8 +1695,18 @@ static Type *check_expr(Ctx *c, Expr *e) {
             if (base_defer) c->defer_access--;
             if (bt->kind == TY_RESULT) {
                 if (!strcmp(e->u.field.field, "ok"))      { e->vtype = type_bool(); return e->vtype; }
-                if (!strcmp(e->u.field.field, "val"))     { e->vtype = bt->elem; return e->vtype; }
-                if (!strcmp(e->u.field.field, "err"))     { e->vtype = bt->err; return e->vtype; }
+                if (!strcmp(e->u.field.field, "val"))     {
+                    e->vtype = bt->elem;
+                    e->prov_local = e->u.field.base->prov_local;
+                    e->prov_arena = e->u.field.base->prov_arena;
+                    return e->vtype;
+                }
+                if (!strcmp(e->u.field.field, "err"))     {
+                    e->vtype = bt->err;
+                    e->prov_local = e->u.field.base->prov_local;
+                    e->prov_arena = e->u.field.base->prov_arena;
+                    return e->vtype;
+                }
                 fennec_error(e->line, 1, c->file,
                              "Result has no field '.%s' (use ok, val or err)",
                              e->u.field.field);
@@ -1518,6 +1721,8 @@ static Type *check_expr(Ctx *c, Expr *e) {
             for (int i = 0; i < sd->nfields; i++)
                 if (!strcmp(sd->fields[i].name, e->u.field.field)) {
                     e->vtype = sd->fields[i].type;
+                    e->prov_local = e->u.field.base->prov_local;
+                    e->prov_arena = e->u.field.base->prov_arena;
                     if (c->defer_access == 0) {
                         Target tg;
                         if (target_of_lvalue(c, e, &tg))
@@ -1544,6 +1749,8 @@ static Type *check_expr(Ctx *c, Expr *e) {
                              "'?' error type %s does not match the function's %s",
                              type_display(ot->err), type_display(ret->err));
             e->vtype = ot->elem;
+            e->prov_local = e->u.attempt.e->prov_local;
+            e->prov_arena = e->u.attempt.e->prov_arena;
             return e->vtype;
         }
 
@@ -1634,6 +1841,9 @@ static Type *check_expr(Ctx *c, Expr *e) {
                     if (!strcmp(e->u.slit.fields[j].name, fi->name))
                         fennec_error(e->line, 1, c->file, "duplicate field '%s'", fi->name);
                 check_expr_expected(c, fi->value, fld->type);
+                e->prov_local |= fi->value->prov_local & (PROV_LOCAL_SLICE | PROV_PARAM_SLICE);
+                if (fi->value->prov_arena > e->prov_arena)
+                    e->prov_arena = fi->value->prov_arena;
             }
             for (int j = 0; j < sd->nfields; j++) {
                 int found = 0;
@@ -1769,8 +1979,12 @@ static void check_array_literal_against(Ctx *c, Expr *init, Type *target) {
     if (count != target->len)
         fennec_error(init->line, 1, c->file,
                      "array literal has %d element(s), expected %d", count, target->len);
-    for (int i = 0; i < init->u.arr.n; i++)
+    for (int i = 0; i < init->u.arr.n; i++) {
         check_expr_expected(c, init->u.arr.items[i], target->elem);
+        init->prov_local |= init->u.arr.items[i]->prov_local & (PROV_LOCAL_SLICE | PROV_PARAM_SLICE);
+        if (init->u.arr.items[i]->prov_arena > init->prov_arena)
+            init->prov_arena = init->u.arr.items[i]->prov_arena;
+    }
     init->vtype = target;
 }
 
@@ -1825,6 +2039,9 @@ static void check_stmt(Ctx *c, Stmt *s) {
             }
             s->u.let.decl = decl;
             Sym *ns = sym_add(c, s->u.let.name, decl, s->line);
+            ns->prov_local = s->u.let.init->prov_local &
+                             (PROV_LOCAL_SLICE | PROV_PARAM_SLICE);
+            ns->prov_arena = s->u.let.init->prov_arena;
             if (is_ref_kind(decl)) {
                 loan_adopt(c, ref_loan, ns->id);
                 ns->ref_loan = ref_loan;
@@ -1868,9 +2085,13 @@ static void check_stmt(Ctx *c, Stmt *s) {
                                  "'if let' needs a Result value");
                 int mark = c->nsyms;
                 c->block_depth++;
-                if (s->u.iff.let_bind)
-                    sym_add(c, s->u.iff.let_bind,
-                            s->u.iff.let_kind == 1 ? rt->elem : rt->err, s->line);
+                if (s->u.iff.let_bind) {
+                    Sym *bn = sym_add(c, s->u.iff.let_bind,
+                                      s->u.iff.let_kind == 1 ? rt->elem : rt->err, s->line);
+                    bn->prov_local = s->u.iff.let_expr->prov_local &
+                                     (PROV_LOCAL_SLICE | PROV_PARAM_SLICE);
+                    bn->prov_arena = s->u.iff.let_expr->prov_arena;
+                }
                 for (int i = 0; i < s->u.iff.then_n; i++)
                     check_stmt(c, s->u.iff.then_body[i]);
                 c->block_depth--;
@@ -1895,9 +2116,13 @@ static void check_stmt(Ctx *c, Stmt *s) {
                                  "'while let' needs a Result value");
                 int mark = c->nsyms;
                 c->block_depth++;
-                if (s->u.wh.let_bind)
-                    sym_add(c, s->u.wh.let_bind,
-                            s->u.wh.let_kind == 1 ? rt->elem : rt->err, s->line);
+                if (s->u.wh.let_bind) {
+                    Sym *bn = sym_add(c, s->u.wh.let_bind,
+                                      s->u.wh.let_kind == 1 ? rt->elem : rt->err, s->line);
+                    bn->prov_local = s->u.wh.let_expr->prov_local &
+                                     (PROV_LOCAL_SLICE | PROV_PARAM_SLICE);
+                    bn->prov_arena = s->u.wh.let_expr->prov_arena;
+                }
                 c->loop_depth++;
                 for (int i = 0; i < s->u.wh.n; i++)
                     check_stmt(c, s->u.wh.body[i]);
@@ -1923,7 +2148,10 @@ static void check_stmt(Ctx *c, Stmt *s) {
                 s->u.fr.elem = ct->elem;
                 s->u.fr.coll_is_slice = (ct->kind == TY_SLICE);
                 int mark = c->nsyms;
-                sym_add(c, s->u.fr.var, ct->elem, s->line);
+                Sym *fs = sym_add(c, s->u.fr.var, ct->elem, s->line);
+                fs->prov_local = s->u.fr.coll->prov_local &
+                                 (PROV_LOCAL_SLICE | PROV_PARAM_SLICE);
+                fs->prov_arena = s->u.fr.coll->prov_arena;
                 c->loop_depth++;
                 check_block(c, s->u.fr.body, s->u.fr.n);
                 c->loop_depth--;
@@ -1964,6 +2192,8 @@ static void check_stmt(Ctx *c, Stmt *s) {
                     fennec_error(s->line, 1, c->file, "%s function must return a value",
                                  type_display(ret));
             }
+            if (s->u.ret)
+                check_escape(c, s->u.ret, ret, 0, 0, s->line, "return");
             clear_temp_loans(c);
             break;
         }
@@ -1979,6 +2209,8 @@ static void check_stmt(Ctx *c, Stmt *s) {
             Type *st = check_expr(c, s->u.match.subject);
             clear_temp_loans(c);
             int wild = 0;
+            int have_ok = 0;
+            int have_err = 0;
             if (st->kind == TY_RESULT) {
                 s->u.match.is_result = 1;
                 for (int i = 0; i < s->u.match.narms; i++) {
@@ -1993,11 +2225,19 @@ static void check_stmt(Ctx *c, Stmt *s) {
                     if (!arm->result_kind)
                         fennec_error(s->line, 1, c->file,
                                      "match on a Result needs Ok(...) or Err(...) patterns");
+                    if (!arm->guard) {
+                        if (arm->result_kind == 1) have_ok = 1;
+                        else have_err = 1;
+                    }
                     int mark = c->nsyms;
                     c->block_depth++;
-                    if (arm->bind)
-                        sym_add(c, arm->bind,
-                                arm->result_kind == 1 ? st->elem : st->err, s->line);
+                    if (arm->bind) {
+                        Sym *mb = sym_add(c, arm->bind,
+                                          arm->result_kind == 1 ? st->elem : st->err, s->line);
+                        mb->prov_local = s->u.match.subject->prov_local &
+                                         (PROV_LOCAL_SLICE | PROV_PARAM_SLICE);
+                        mb->prov_arena = s->u.match.subject->prov_arena;
+                    }
                     if (arm->guard)
                         check_condition(c, arm->guard, "'match' guard");
                     for (int j = 0; j < arm->nbody; j++) check_stmt(c, arm->body[j]);
@@ -2043,13 +2283,46 @@ static void check_stmt(Ctx *c, Stmt *s) {
                     check_block(c, arm->body, arm->nbody);
                 }
             }
+            if (wild == 0 && st->kind == TY_RESULT && (!have_ok || !have_err))
+                fennec_error(s->line, 1, c->file,
+                             "match on Result is not exhaustive; cover both Ok(...) "
+                             "and Err(...) or add a '_' arm");
+            const char *pat_enum = NULL;
+            for (int a = 0; a < s->u.match.narms && !pat_enum; a++)
+                if (!s->u.match.arms[a].is_wild && s->u.match.arms[a].enum_type)
+                    pat_enum = s->u.match.arms[a].enum_type;
+            if (wild == 0 && pat_enum) {
+                EnumDef *med = find_enum(c, pat_enum);
+                char *missing = NULL;
+                if (med)
+                    for (int i = 0; i < med->nitems && !missing; i++) {
+                        int covered = 0;
+                        for (int a = 0; a < s->u.match.narms && !covered; a++) {
+                            MatchArm *ma = &s->u.match.arms[a];
+                            if (!ma->is_wild && !ma->guard && ma->enum_type &&
+                                !strcmp(ma->enum_type, pat_enum) &&
+                                !strcmp(ma->enum_item, med->items[i]))
+                                covered = 1;
+                        }
+                        if (!covered) missing = med->items[i];
+                    }
+                if (missing)
+                    fennec_error(s->line, 1, c->file,
+                                 "match on enum %s is not exhaustive: missing %s.%s",
+                                 pat_enum, pat_enum, missing);
+            }
+            if (wild == 0 && st->kind != TY_RESULT && !pat_enum)
+                fennec_error(s->line, 1, c->file,
+                             "match is not exhaustive; add a '_' arm");
             if (wild > 1)
                 fennec_error(s->line, 1, c->file, "match has more than one '_' arm");
             break;
         }
 
         case ST_ARENA: {
+            c->arena_depth++;
             check_block(c, s->u.arena_blk.body, s->u.arena_blk.n);
+            c->arena_depth--;
             break;
         }
 
@@ -2323,9 +2596,12 @@ static void semantic_impl(Program *prog, const char *filename, int require_main,
         c.loop_depth = 0;
         c.unsafe_depth = 0;
         c.switch_depth = 0;
+        c.arena_depth = 0;
         for (int j = 0; j < f->nparams; j++) {
             Sym *ps = sym_add(&c, f->params[j].name, f->params[j].type,
                               f->params[j].line);
+            if (type_has_slice(&c, ps->type, 0))
+                ps->prov_local |= PROV_PARAM_SLICE;
             if (is_ref_kind(ps->type)) {
                 ps->ref_loan = loan_add(&c, ps->id, ps->id, NULL,
                                         ps->type->ref_kind, -1,

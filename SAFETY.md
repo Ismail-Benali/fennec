@@ -46,10 +46,23 @@ and no modules built on them:
   struct-field loans, temporary borrows and non-escaping restrictions are
   enforced before code generation. Safe references cannot be stored in
   aggregates or globals or returned from functions. This is not a full
-  ownership/move/drop system, and raw pointers, slices and values obtained
-  from `extern`/`unsafe` are not lifetime-tracked.
+  ownership/move/drop system, and raw pointers and values obtained from
+  `extern`/`unsafe` are not lifetime-tracked.
+- The compiler rejects returning or assigning a slice whose elements live in a
+  local array, returning or assigning a string allocated inside a finished or
+  enclosing `arena` block, and passing a locally backed slice to an `extern`
+  function. Provenance follows `if let`, `while let`, `match` bindings and
+  `for` loop variables; safe parameter slices may be returned and are tracked
+  as caller-owned.
+- `match` must be exhaustive: a `_` arm, both `Ok`/`Err` arms for `Result`, or
+  every item for an enum. Guarded arms do not count as otherwise exhaustive.
 - Array, slice and string indexing and slicing are checked against the
   runtime length (`[0, len)`). Slices carry pointer plus length.
+- Runtime helpers validate slice bounds and pointer overflow, reject negative
+  or oversized file byte counts, reject malformed output slices, treat a null
+  string as length zero for `len` and as a checked panic for `ord`, and use
+  unsigned shifts for `shl`. `for` range bounds are evaluated once and checked
+  to fit `int32` before the loop starts.
 - Integer division and `%` by zero, `MIN / -1` and `MIN % -1` are checked.
 - Signed integer overflow in `+`, `-`, `*` and unary `-` is checked using the
   compiler's overflow builtins. Unsigned arithmetic wraps as in C.
@@ -61,10 +74,11 @@ and no modules built on them:
   block releases every allocation made inside it when the block exits,
   including on early `return`; unblocked arena allocations are released at
   exit in hosted executables. There is no manual free for arena strings, so
-  the compiler's own string helpers do not create double frees. Retaining a
-  slice, pointer or string past its arena block is a use-after-free, just as
-  with any scoped allocator; the compiler does not insert lifetime checks for
-  pointers obtained through `unsafe`.
+  the compiler's own string helpers do not create double frees. Safe returns
+  and assignments that would carry an arena string or locally backed slice out
+  of its lifetime are compile errors. Raw pointers obtained through `unsafe`
+  are not tracked; retaining one past its arena block or local object is still
+  a use-after-free.
 - Failures are explicit: `Result` values carry `Ok`/`Err`, and failed runtime
   checks call a panic path instead of continuing with an invalid value.
 - A program that does not use a runtime feature does not get that helper in
@@ -188,6 +202,15 @@ slices or call back with unexpected values. Null checks on pointer results
 still work, but they cannot validate arbitrary C memory. Treat every `extern`
 declaration as reviewed third-party code.
 
+Safe calls refuse to pass a slice backed by a local array or a parameter slice
+to an `extern` function, because C could retain its pointer after the call.
+Strings allocated in an `arena` block are likewise rejected as `extern`
+arguments. Use an owned buffer/arena lifetime that outlives the call, or keep
+the C interaction in a reviewed `unsafe` wrapper. Run
+`fennec ffi <files> --strict` during review and CI to list `extern`, exported
+functions, structs and risky declarations; the report is an inventory, not an
+ABI proof.
+
 At the generated library boundary (`fennec lib`):
 
 - the public header exposes `F_slice` as pointer plus length, `Result` structs
@@ -201,6 +224,12 @@ At the generated library boundary (`fennec lib`):
   returned pointers/slices must be used within their lifetime;
 - `F_` structs, `enum` constants, function-pointer typedefs and `Result`
   layouts are ABI contracts, not validated at run time;
+- generated headers guard the shared `F_slice` and `Result` typedefs
+  (`FENNEC_COMMON_F_SLICE` and `FENNEC_TYPEDEF_<name>`) so a C source can
+  include headers from multiple Fennec libraries in any order. Component
+  structs and enum constants remain in one shared `F_`/global namespace, so
+  duplicate names with different layouts are still a C compile error or ABI
+  hazard;
 - the generated header declares `fennec_runtime_init()`,
   `fennec_runtime_cleanup()` and `fennec_set_panic_hook()` for normal library
   builds. A host using allocation helpers should call `fennec_runtime_init()`
@@ -229,12 +258,13 @@ kernel code.
 Minimal runtime selection applies to `--freestanding` builds and all
 `fennec lib` builds. Only the includes, type definitions and helpers actually
 referenced by the component are emitted. Allocation-free components such as
-`lib/modbus.fncx`, `lib/ota.fncx`, `lib/framing.fncx` and
-`lib/modbus_stream.fncx` include only `<stdint.h>`, `<stdbool.h>`
-and `<stddef.h>`, contain no entry point, and use no libc allocation, stdio,
-file or formatting helpers. `tests/minimal/` builds those components with
-`--freestanding`, rejects forbidden tokens in the generated C, compiles it
-with `-ffreestanding -Wall -Wextra`, and runs C hosts against the archives.
+`lib/modbus.fncx`, `lib/ota.fncx`, `lib/framing.fncx`,
+`lib/modbus_stream.fncx` and `lib/isotp.fncx` include only `<stdint.h>`,
+`<stdbool.h>` and `<stddef.h>`, contain no entry point, and use no libc
+allocation, stdio, file or formatting helpers. `tests/minimal/` builds those
+components with `--freestanding`, rejects forbidden tokens in the generated C,
+compiles it with `-ffreestanding -Wall -Wextra`, and runs C hosts against the
+archives.
 
 In freestanding output the runtime is deliberately self-contained:
 
@@ -279,8 +309,8 @@ Atomics, `asm`, `volatile`, `arena` scopes, `section`/`interrupt` attributes
 and allocation-free standard modules such as `lib/ring.fnc` remain available.
 The kernel profile does not prove that every emitted atomic or `asm` operation
 is legal on the target; verify the generated C and link map. `tests/kernel/`
-checks Modbus, OTA, framing, Modbus stream and atomics kernel libraries with C
-hosts and forbidden-token checks; `tests/kernel_negative/` checks the
+checks Modbus, OTA, framing, Modbus stream, ISO-TP and atomics kernel libraries
+with C hosts and forbidden-token checks; `tests/kernel_negative/` checks the
 rejection list. `tests/industrial_bridge/` exercises a kernel-profile gateway
 that combines framing, Modbus and stream parsing behind the C ABI.
 `tests/modbus_gateway/` exercises the single-slave RS-485 RTU/TCP gateway case:
@@ -336,8 +366,81 @@ stable or trial records. The host must persist the post-`begin` safe metadata
 before erasing the inactive slot and the trial record before switching boot
 slots, and must implement the actual flash writes and boot selection. CRC-32 is
 an integrity check, not authentication: the host must separately verify a
-cryptographic signature and secure-boot/anti-rollback policy. None of these
-components write flash, verify signatures or provide confidentiality.
+cryptographic signature and secure-boot/anti-rollback policy. The updater and
+A/B components do not write flash, verify signatures or provide
+confidentiality.
+
+`ota_boot_decide` centralizes boot selection as a pure decision helper over
+`OtaAB`: it returns stable, stable-repair, trial, rollback, rollback-bad-image
+or failed with a persist flag and the resulting boot slot/state/version/floor/
+valid-mask metadata. It requires a persisted trial marker before launching a
+trial, rolls back and invalidates a failed trial slot, and only falls back from
+a corrupted active slot to an other slot whose version is at least the
+rollback floor. The helper updates only in-memory `OtaAB` state; the host must
+persist returned metadata when requested and still verify signatures.
+
+`tests/ota_installer/host.c` is an executable host simulation of the complete
+update path: dual-bank RAM flash, a 52-byte persistent metadata record, a boot
+selector and a host-side `trial_started` marker. It snapshots flash to simulate
+power loss after `begin`, during a partial erase/program, after `commit` but
+before the trial record is persisted, after the trial record is persisted but
+before boot selection changes, with a corrupted trial image, and after failed
+trial boots. The simulation persists safe metadata before touching the target
+bank and persists the trial record before switching boot, delegates boot
+selection to `ota_boot_decide`, rolls back to the last valid slot on failed or
+corrupted trial boots, and confirms a successful trial only after persisting
+the stable record and raised rollback floor. It checks that idle rollback below
+the floor is blocked. `tests/ota_installer/powerloss.c` adds a two-slot NOR
+journal simulation with 64-byte metadata slots, 60-byte record programming,
+sequence and CRC bytes, `FWI1` bank headers and a two-byte trial marker. It
+cuts every programmed byte at begin (61 points), bank programming (109), trial
+record (61), rollback record (61) and confirm record (61), plus partial trial
+markers, corrupted trial images and corrupted active-slot fallback, for 498
+checks. These hosts are reference simulations for ordering and state
+transitions, not production bootloaders: a real device still needs flash
+drivers with write verification, atomic/fail-safe metadata writes, brown-out
+behavior measured on hardware, watchdog supervision, secure boot/signature
+validation and a trusted rollback policy outside the updater. Linux CI runs
+both hosts under ASan/UBSan.
+
+`lib/isotp.fncx` implements ISO 15765-2 transmit, flow-control and receive
+state machines for classic 8-byte CAN and CAN FD frames. `isotp_tx_new` accepts
+classic lengths 1..4095 with 8-byte frames; `isotp_tx_new_fd` accepts DLC
+lengths `8,12,16,20,24,32,48,64` and `u32` total lengths. TX emits SF for
+1..7 bytes, FD-escape SF (`0x00` plus length) for 8..62-byte single frames that
+fit in the frame, FF with 12-bit length up to 4095 or the 32-bit FF form for
+larger payloads, and CFs with sequence numbers wrapping 0..15; padding is
+explicit. `isotp_tx_flow` accepts only well-formed 8-byte FC frames while
+waiting, handles CTS block sizes and WAIT, and moves to a failed state on OVFLW
+or malformed flow control; `isotp_stmin_us` decodes 0..127 ms, 100..900 us and
+reserved values as 127000 us. `isotp_tx_next` rejects calls while waiting and
+requires the host to pass the full payload. `isotp_rx_feed` validates classic
+and CAN FD DLC lengths, frame type and length, escaped SF, 12-bit/32-bit FF,
+SF/CF context, sequence numbers and output capacity; every CF requires the
+output slice to remain at least the announced length or returns `NoSpace` and
+poisons the receive state. SF/FF errors before a transfer starts leave the
+receiver idle, while framing or sequence errors during a transfer require
+`isotp_rx_reset`. The component does not validate CAN identifiers, filtering,
+bus arbitration, transmit pacing against STmin, inter-byte deadlines or
+transport concurrency, and does not implement ISO-TP extended addressing;
+those remain host and target responsibilities. `tests/isotp/fuzz.c` runs
+20,000 transmit/receive round-trips with WAIT and block boundaries, 20,000
+randomized FC frames and 100,000 receive sequences against an independent C
+reference model; `tests/isotp/fuzz_fd.c` adds 3,000 CAN FD round-trips and
+100,000 mixed classic/FD receive sequences against the reference. On the
+receiver side, `IsotpFcTx` (`isotp_fc_tx_new`, `_on_ff`, `_on_cf`, `_take`,
+`_wait`, `_overflow`, `_pending`, `_block_remaining`, `_sent`, `_stmin_us`,
+`_reset`) tracks block boundaries and emits CTS/WAIT/OVFLW frames. A short
+output returns `NoSpace` without clearing the pending CTS; `_overflow` builds
+OVFLW and clears pending state. The helper does not schedule frames, drive the
+bus, enforce STmin delays or add concurrency protection, so the host must pace
+transmissions and own each state value in one execution context.
+`tests/ota_isotp/host.c` combines the generated `isotp.h` and `updater.h`
+headers and implementations in one C host, drives classic-CAN/COBS and CAN
+FD/SLIP links through `IsotpTx`, `IsotpRx`, `IsotpFcTx`, `FramingStream`,
+`OtaUpdate`, `ota_policy_check` and `OtaAB`, and compares the output against
+`tests/ota_isotp/host.expected`. Linux CI runs both ISO-TP fuzzers, the ISO-TP
+host and the OTA-over-ISO-TP host under ASan/UBSan.
 
 `tests/ota_updater/fuzz.c` runs 100,000 deterministic OTA frames, split and
 truncated feeds, corrupted headers, overlarge payloads and bad CRCs, then
@@ -377,6 +480,8 @@ contract.
 1. Review Fennec source for `unsafe`, `extern`, `asm`, `atomic_*`,
    `packed`/`volatile` types, `arena` blocks, `section`/`interrupt` attributes
    and imports of modules that use them (`lib/str.fnc`, `lib/map.fnc`, ...).
+   Run `fennec ffi <files> --strict` and `python tools/fennec_tools.py lint`
+   as machine-assisted checks, not as a replacement for review.
    Review safe `ref<T>`/`refmut<T>` usage with the same care around scopes and
    backing storage, even though the local borrow checker rejects conflicts and
    escaping references. Document every boundary and its preconditions.
@@ -406,8 +511,9 @@ contract.
 6. Build the C host or bare-metal image with the same ABI and flags, and run
    sanitizers where the target supports them (ASan/UBSan on hosted builds).
   Run the deterministic fuzz/tests (`tests/modbus`, `tests/ota`,
-  `tests/framing`, `tests/modbus_stream`, `tests/industrial_bridge`,
-  `tests/modbus_gateway`, `tests/ota_updater`, `tests/minimal`, `tests/kernel`,
+  `tests/framing`, `tests/modbus_stream`, `tests/isotp`,
+  `tests/industrial_bridge`, `tests/modbus_gateway`, `tests/ota_updater`,
+  `tests/ota_installer`, `tests/minimal`, `tests/kernel`,
   `tests/kernel_negative`) and add tests for every new parser or boundary.
 7. For bare-metal builds, verify `-nostdlib` and the link map: unresolved
    symbols should be only intended `extern` functions, target support and
