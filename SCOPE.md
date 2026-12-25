@@ -74,11 +74,14 @@ The following are explicitly not guaranteed:
   low-level assembly surface.
 - Filesystem, network, clock, entropy, and other operating-system services.
   Kernel-profile and freestanding builds intentionally exclude them.
-- Secure boot, firmware signature verification, anti-rollback enforcement, and
-  flash atomicity by themselves. `lib/ota.fncx` and the OTA examples provide
-  CRC integrity, policy helpers, and state-machine structure; a product still
-  needs a signature scheme, key storage, hardware rollback protection, and a
-  flash driver that guarantees erase/program atomicity.
+- Secure boot, trusted key storage, key rotation/revocation, anti-rollback
+  enforcement, fault-injection hardening, and flash atomicity by themselves.
+  `lib/ota.fncx`, `lib/ota_ed25519.fncx` and `lib/ed25519.fncx` provide CRC
+  integrity, policy helpers, HMAC/Ed25519 signature verification and OTA
+  state-machine structure; a product still needs protected trust anchors,
+  secure boot, hardware rollback protection, and a flash driver that guarantees
+  erase/program atomicity. The Ed25519 library verifies signatures only and
+  provides no signing or key generation.
 - Physical NOR flash behavior, brown-out behavior, and power-loss recovery.
   The repository contains deterministic host simulations of byte-level power
   cuts, not hardware validation or qualification.
@@ -147,9 +150,11 @@ For a component intended for production:
   review its strict-warning and sanitizer results as host evidence only.
 - Confirm that no untrusted value can become a format string, array length,
   pointer, or unchecked arithmetic operand.
-- For OTA: verify signatures independently of CRC, bind images to hardware,
-  enforce rollback policy in persistent storage, and confirm that a power loss
-  at every erase/program step leaves a bootable state on the actual device.
+- For OTA: verify signatures independently of CRC (for example with
+  `ota_policy_verify` or `ota_policy_verify_ed25519`), protect and authorize the
+  configured trust anchors, bind images to hardware, enforce rollback policy in
+  persistent storage, and confirm that a power loss at every erase/program step
+  leaves a bootable state on the actual device.
 - For C integration: compile one translation unit including the generated
   headers, check struct sizes and alignment with static assertions, and test
   every exported symbol from C. Build and run the external

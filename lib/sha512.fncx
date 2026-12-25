@@ -1,0 +1,258 @@
+enum Sha512Error |>
+    NoSpace
+    BadState
+<|
+
+struct Sha512 |>
+    state: array<u64, 8>
+    buf: array<u8, 128>
+    buflen: i32
+    total: u64
+    finalized: i32
+<|
+
+func sha512_k(i32 i) -> u64 |>
+    match i |>
+        0 => |> return ((0x428a2f98 as u64) << 32) | (0xd728ae22 as u64) <|
+        1 => |> return ((0x71374491 as u64) << 32) | (0x23ef65cd as u64) <|
+        2 => |> return ((0xb5c0fbcf as u64) << 32) | (0xec4d3b2f as u64) <|
+        3 => |> return ((0xe9b5dba5 as u64) << 32) | (0x8189dbbc as u64) <|
+        4 => |> return ((0x3956c25b as u64) << 32) | (0xf348b538 as u64) <|
+        5 => |> return ((0x59f111f1 as u64) << 32) | (0xb605d019 as u64) <|
+        6 => |> return ((0x923f82a4 as u64) << 32) | (0xaf194f9b as u64) <|
+        7 => |> return ((0xab1c5ed5 as u64) << 32) | (0xda6d8118 as u64) <|
+        8 => |> return ((0xd807aa98 as u64) << 32) | (0xa3030242 as u64) <|
+        9 => |> return ((0x12835b01 as u64) << 32) | (0x45706fbe as u64) <|
+        10 => |> return ((0x243185be as u64) << 32) | (0x4ee4b28c as u64) <|
+        11 => |> return ((0x550c7dc3 as u64) << 32) | (0xd5ffb4e2 as u64) <|
+        12 => |> return ((0x72be5d74 as u64) << 32) | (0xf27b896f as u64) <|
+        13 => |> return ((0x80deb1fe as u64) << 32) | (0x3b1696b1 as u64) <|
+        14 => |> return ((0x9bdc06a7 as u64) << 32) | (0x25c71235 as u64) <|
+        15 => |> return ((0xc19bf174 as u64) << 32) | (0xcf692694 as u64) <|
+        16 => |> return ((0xe49b69c1 as u64) << 32) | (0x9ef14ad2 as u64) <|
+        17 => |> return ((0xefbe4786 as u64) << 32) | (0x384f25e3 as u64) <|
+        18 => |> return ((0x0fc19dc6 as u64) << 32) | (0x8b8cd5b5 as u64) <|
+        19 => |> return ((0x240ca1cc as u64) << 32) | (0x77ac9c65 as u64) <|
+        20 => |> return ((0x2de92c6f as u64) << 32) | (0x592b0275 as u64) <|
+        21 => |> return ((0x4a7484aa as u64) << 32) | (0x6ea6e483 as u64) <|
+        22 => |> return ((0x5cb0a9dc as u64) << 32) | (0xbd41fbd4 as u64) <|
+        23 => |> return ((0x76f988da as u64) << 32) | (0x831153b5 as u64) <|
+        24 => |> return ((0x983e5152 as u64) << 32) | (0xee66dfab as u64) <|
+        25 => |> return ((0xa831c66d as u64) << 32) | (0x2db43210 as u64) <|
+        26 => |> return ((0xb00327c8 as u64) << 32) | (0x98fb213f as u64) <|
+        27 => |> return ((0xbf597fc7 as u64) << 32) | (0xbeef0ee4 as u64) <|
+        28 => |> return ((0xc6e00bf3 as u64) << 32) | (0x3da88fc2 as u64) <|
+        29 => |> return ((0xd5a79147 as u64) << 32) | (0x930aa725 as u64) <|
+        30 => |> return ((0x06ca6351 as u64) << 32) | (0xe003826f as u64) <|
+        31 => |> return ((0x14292967 as u64) << 32) | (0x0a0e6e70 as u64) <|
+        32 => |> return ((0x27b70a85 as u64) << 32) | (0x46d22ffc as u64) <|
+        33 => |> return ((0x2e1b2138 as u64) << 32) | (0x5c26c926 as u64) <|
+        34 => |> return ((0x4d2c6dfc as u64) << 32) | (0x5ac42aed as u64) <|
+        35 => |> return ((0x53380d13 as u64) << 32) | (0x9d95b3df as u64) <|
+        36 => |> return ((0x650a7354 as u64) << 32) | (0x8baf63de as u64) <|
+        37 => |> return ((0x766a0abb as u64) << 32) | (0x3c77b2a8 as u64) <|
+        38 => |> return ((0x81c2c92e as u64) << 32) | (0x47edaee6 as u64) <|
+        39 => |> return ((0x92722c85 as u64) << 32) | (0x1482353b as u64) <|
+        40 => |> return ((0xa2bfe8a1 as u64) << 32) | (0x4cf10364 as u64) <|
+        41 => |> return ((0xa81a664b as u64) << 32) | (0xbc423001 as u64) <|
+        42 => |> return ((0xc24b8b70 as u64) << 32) | (0xd0f89791 as u64) <|
+        43 => |> return ((0xc76c51a3 as u64) << 32) | (0x0654be30 as u64) <|
+        44 => |> return ((0xd192e819 as u64) << 32) | (0xd6ef5218 as u64) <|
+        45 => |> return ((0xd6990624 as u64) << 32) | (0x5565a910 as u64) <|
+        46 => |> return ((0xf40e3585 as u64) << 32) | (0x5771202a as u64) <|
+        47 => |> return ((0x106aa070 as u64) << 32) | (0x32bbd1b8 as u64) <|
+        48 => |> return ((0x19a4c116 as u64) << 32) | (0xb8d2d0c8 as u64) <|
+        49 => |> return ((0x1e376c08 as u64) << 32) | (0x5141ab53 as u64) <|
+        50 => |> return ((0x2748774c as u64) << 32) | (0xdf8eeb99 as u64) <|
+        51 => |> return ((0x34b0bcb5 as u64) << 32) | (0xe19b48a8 as u64) <|
+        52 => |> return ((0x391c0cb3 as u64) << 32) | (0xc5c95a63 as u64) <|
+        53 => |> return ((0x4ed8aa4a as u64) << 32) | (0xe3418acb as u64) <|
+        54 => |> return ((0x5b9cca4f as u64) << 32) | (0x7763e373 as u64) <|
+        55 => |> return ((0x682e6ff3 as u64) << 32) | (0xd6b2b8a3 as u64) <|
+        56 => |> return ((0x748f82ee as u64) << 32) | (0x5defb2fc as u64) <|
+        57 => |> return ((0x78a5636f as u64) << 32) | (0x43172f60 as u64) <|
+        58 => |> return ((0x84c87814 as u64) << 32) | (0xa1f0ab72 as u64) <|
+        59 => |> return ((0x8cc70208 as u64) << 32) | (0x1a6439ec as u64) <|
+        60 => |> return ((0x90befffa as u64) << 32) | (0x23631e28 as u64) <|
+        61 => |> return ((0xa4506ceb as u64) << 32) | (0xde82bde9 as u64) <|
+        62 => |> return ((0xbef9a3f7 as u64) << 32) | (0xb2c67915 as u64) <|
+        63 => |> return ((0xc67178f2 as u64) << 32) | (0xe372532b as u64) <|
+        64 => |> return ((0xca273ece as u64) << 32) | (0xea26619c as u64) <|
+        65 => |> return ((0xd186b8c7 as u64) << 32) | (0x21c0c207 as u64) <|
+        66 => |> return ((0xeada7dd6 as u64) << 32) | (0xcde0eb1e as u64) <|
+        67 => |> return ((0xf57d4f7f as u64) << 32) | (0xee6ed178 as u64) <|
+        68 => |> return ((0x06f067aa as u64) << 32) | (0x72176fba as u64) <|
+        69 => |> return ((0x0a637dc5 as u64) << 32) | (0xa2c898a6 as u64) <|
+        70 => |> return ((0x113f9804 as u64) << 32) | (0xbef90dae as u64) <|
+        71 => |> return ((0x1b710b35 as u64) << 32) | (0x131c471b as u64) <|
+        72 => |> return ((0x28db77f5 as u64) << 32) | (0x23047d84 as u64) <|
+        73 => |> return ((0x32caab7b as u64) << 32) | (0x40c72493 as u64) <|
+        74 => |> return ((0x3c9ebe0a as u64) << 32) | (0x15c9bebc as u64) <|
+        75 => |> return ((0x431d67c4 as u64) << 32) | (0x9c100d4c as u64) <|
+        76 => |> return ((0x4cc5d4be as u64) << 32) | (0xcb3e42b6 as u64) <|
+        77 => |> return ((0x597f299c as u64) << 32) | (0xfc657e2a as u64) <|
+        78 => |> return ((0x5fcb6fab as u64) << 32) | (0x3ad6faec as u64) <|
+        79 => |> return ((0x6c44198c as u64) << 32) | (0x4a475817 as u64) <|
+        _ => |> return (0 as u64) <|
+    <|
+<|
+
+func sha512_rotr(u64 x, i32 n) -> u64 |>
+    return (x >> n) | (x << (64 - n))
+<|
+
+func sha512_new() -> Sha512 |>
+    let st: array<u64, 8> = [0 as u64; 8]
+    st[0] = ((0x6a09e667 as u64) << 32) | (0xf3bcc908 as u64)
+    st[1] = ((0xbb67ae85 as u64) << 32) | (0x84caa73b as u64)
+    st[2] = ((0x3c6ef372 as u64) << 32) | (0xfe94f82b as u64)
+    st[3] = ((0xa54ff53a as u64) << 32) | (0x5f1d36f1 as u64)
+    st[4] = ((0x510e527f as u64) << 32) | (0xade682d1 as u64)
+    st[5] = ((0x9b05688c as u64) << 32) | (0x2b3e6c1f as u64)
+    st[6] = ((0x1f83d9ab as u64) << 32) | (0xfb41bd6b as u64)
+    st[7] = ((0x5be0cd19 as u64) << 32) | (0x137e2179 as u64)
+    return Sha512{
+        state: st,
+        buf: [0 as u8; 128],
+        buflen: 0,
+        total: 0 as u64,
+        finalized: 0
+    }
+<|
+
+func sha512_block(ptr<Sha512> s, slice<u8> block) -> void |>
+    let w: array<u64, 80> = [0 as u64; 80]
+    let i: i32 = 0
+    while i < 16 |>
+        let j: i32 = i * 8
+        let v: u64 = 0 as u64
+        let k: i32 = 0
+        while k < 8 |>
+            v = (v << 8) | (block[j + k] as u64)
+            k = k + 1
+        <|
+        w[i] = v
+        i = i + 1
+    <|
+    while i < 80 |>
+        let x15: u64 = w[i - 15]
+        let s0: u64 = sha512_rotr(x15, 1) ^ sha512_rotr(x15, 8) ^ (x15 >> 7)
+        let x2: u64 = w[i - 2]
+        let s1: u64 = sha512_rotr(x2, 19) ^ sha512_rotr(x2, 61) ^ (x2 >> 6)
+        w[i] = w[i - 16] + s0 + w[i - 7] + s1
+        i = i + 1
+    <|
+    unsafe |>
+        let a: u64 = s.state[0]
+        let b: u64 = s.state[1]
+        let c: u64 = s.state[2]
+        let d: u64 = s.state[3]
+        let e: u64 = s.state[4]
+        let f: u64 = s.state[5]
+        let g: u64 = s.state[6]
+        let h: u64 = s.state[7]
+        i = 0
+        while i < 80 |>
+            let s1v: u64 = sha512_rotr(e, 14) ^ sha512_rotr(e, 18) ^ sha512_rotr(e, 41)
+            let chv: u64 = (e & f) ^ ((~e) & g)
+            let t1: u64 = h + s1v + chv + sha512_k(i) + w[i]
+            let s0v: u64 = sha512_rotr(a, 28) ^ sha512_rotr(a, 34) ^ sha512_rotr(a, 39)
+            let maj: u64 = (a & b) ^ (a & c) ^ (b & c)
+            let t2: u64 = s0v + maj
+            h = g
+            g = f
+            f = e
+            e = d + t1
+            d = c
+            c = b
+            b = a
+            a = t1 + t2
+            i = i + 1
+        <|
+        s.state[0] = s.state[0] + a
+        s.state[1] = s.state[1] + b
+        s.state[2] = s.state[2] + c
+        s.state[3] = s.state[3] + d
+        s.state[4] = s.state[4] + e
+        s.state[5] = s.state[5] + f
+        s.state[6] = s.state[6] + g
+        s.state[7] = s.state[7] + h
+    <|
+<|
+
+func sha512_update(ptr<Sha512> s, slice<u8> data) -> void |>
+    unsafe |>
+        if s.finalized != 0 |> return <|
+        let n: i32 = len(data)
+        s.total = s.total + (n as u64)
+        let i: i32 = 0
+        while i < n |>
+            s.buf[s.buflen] = data[i]
+            s.buflen = s.buflen + 1
+            i = i + 1
+            if s.buflen == 128 |>
+                sha512_block(s, s.buf[0..128])
+                s.buflen = 0
+            <|
+        <|
+    <|
+<|
+
+func sha512_final(ptr<Sha512> s, slice<u8> out) -> Result<i32, Sha512Error> |>
+    if len(out) < 64 |> return Err(Sha512Error.NoSpace) <|
+    unsafe |>
+        if s.finalized != 0 |> return Err(Sha512Error.BadState) <|
+        s.buf[s.buflen] = 128 as u8
+        s.buflen = s.buflen + 1
+        if s.buflen > 112 |>
+            while s.buflen < 128 |>
+                s.buf[s.buflen] = 0 as u8
+                s.buflen = s.buflen + 1
+            <|
+            sha512_block(s, s.buf[0..128])
+            s.buflen = 0
+        <|
+        while s.buflen < 112 |>
+            s.buf[s.buflen] = 0 as u8
+            s.buflen = s.buflen + 1
+        <|
+        let j: i32 = 0
+        while j < 8 |>
+            s.buf[112 + j] = 0 as u8
+            j = j + 1
+        <|
+        let bits: u64 = s.total * (8 as u64)
+        j = 0
+        while j < 8 |>
+            let shift: i32 = (7 - j) * 8
+            s.buf[120 + j] = ((bits >> shift) & (255 as u64)) as u8
+            j = j + 1
+        <|
+        sha512_block(s, s.buf[0..128])
+        s.buflen = 0
+        let i: i32 = 0
+        while i < 8 |>
+            let v: u64 = s.state[i]
+            out[i * 8] = ((v >> 56) & (255 as u64)) as u8
+            out[i * 8 + 1] = ((v >> 48) & (255 as u64)) as u8
+            out[i * 8 + 2] = ((v >> 40) & (255 as u64)) as u8
+            out[i * 8 + 3] = ((v >> 32) & (255 as u64)) as u8
+            out[i * 8 + 4] = ((v >> 24) & (255 as u64)) as u8
+            out[i * 8 + 5] = ((v >> 16) & (255 as u64)) as u8
+            out[i * 8 + 6] = ((v >> 8) & (255 as u64)) as u8
+            out[i * 8 + 7] = (v & (255 as u64)) as u8
+            i = i + 1
+        <|
+        s.finalized = 1
+        return Ok(64)
+    <|
+<|
+
+func sha512(slice<u8> data, slice<u8> out) -> Result<i32, Sha512Error> |>
+    if len(out) < 64 |> return Err(Sha512Error.NoSpace) <|
+    unsafe |>
+        let s: Sha512 = sha512_new()
+        sha512_update(&s, data)
+        return sha512_final(&s, out)
+    <|
+<|

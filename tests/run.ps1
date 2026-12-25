@@ -625,6 +625,48 @@ if ($LASTEXITCODE -ne 0) {
     }
 }
 
+# Independent libmodbus C client interoperability check against the gateway.
+# Skipped when the host C toolchain cannot find <modbus/modbus.h>.
+$null | & $hostcc -E -x c -include modbus/modbus.h - > $null 2>&1
+if ($LASTEXITCODE -eq 0) {
+    $mgidir = Join-Path $build "modbus_gateway_interop"
+    New-Item -ItemType Directory -Path $mgidir -Force | Out-Null
+    $mgilib = Join-Path $mgidir "gateway.a"
+    $mgiout = & $fennec lib $mgsrc -o $mgilib --kernel 2>&1
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "FAIL modbus_gateway_interop (fennec lib): $mgiout"
+        $fail++
+    } else {
+        $mgihost = Join-Path $root "modbus_gateway_interop/host.c"
+        $mgiexp = Join-Path $root "modbus_gateway_interop/host.expected"
+        $mgiexe = Join-Path $mgidir "host$exeExt"
+        if ($IsWindows -or $env:OS -eq "Windows_NT") {
+            $mgilink = @("-lmodbus", "-lws2_32")
+        } else {
+            $mgilink = @("-lmodbus", "-pthread")
+        }
+        $cc = & $hostcc -std=c11 -O2 -Wall -Wextra -Werror -I $mgidir $mgihost $mgilib -o $mgiexe @mgilink 2>&1
+        if ($LASTEXITCODE -ne 0 -or $cc) {
+            Write-Host "FAIL modbus_gateway_interop (gcc): $cc"
+            $fail++
+        } else {
+            $actual = Normalize (& $mgiexe 2>&1 | Out-String)
+            $expected = Normalize (Get-Content -LiteralPath $mgiexp -Raw)
+            if ($actual -ne $expected) {
+                Write-Host "FAIL modbus_gateway_interop (output mismatch)"
+                Write-Host "  expected: '$expected'"
+                Write-Host "  actual:   '$actual'"
+                $fail++
+            } else {
+                Write-Host "ok   modbus_gateway_interop"
+                $pass++
+            }
+        }
+    }
+} else {
+    Write-Host "skip modbus_gateway_interop (libmodbus header not found)"
+}
+
 # Deterministic fuzz harness for the RS-485 Modbus RTU/TCP gateway state machine.
 $mgfdir = Join-Path $build "fuzz_modbus_gateway"
 New-Item -ItemType Directory -Path $mgfdir -Force | Out-Null
@@ -964,6 +1006,64 @@ if ($LASTEXITCODE -ne 0) {
     }
 }
 
+# Ed25519 signature verification over the kernel-profile crypto libraries.
+$eddir = Join-Path $build "ed25519"
+New-Item -ItemType Directory -Path $eddir -Force | Out-Null
+$edlib = Join-Path $eddir "ed25519.a"
+$edout = & $fennec lib (Join-Path $proj "lib/ed25519.fncx") -o $edlib --kernel 2>&1
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "FAIL ed25519 (fennec lib): $edout"
+    $fail++
+} else {
+    $edexe = Join-Path $eddir "host$exeExt"
+    $cc = & $hostcc -std=c11 -O2 -Wall -Wextra -Werror -I $eddir (Join-Path $root "ed25519/host.c") $edlib -o $edexe 2>&1
+    if ($LASTEXITCODE -ne 0 -or $cc) {
+        Write-Host "FAIL ed25519 (gcc): $cc"
+        $fail++
+    } else {
+        $actual = Normalize (& $edexe 2>&1 | Out-String)
+        $expected = Normalize (Get-Content -LiteralPath (Join-Path $root "ed25519/host.expected") -Raw)
+        if ($actual -ne $expected) {
+            Write-Host "FAIL ed25519 (output mismatch)"
+            Write-Host "  expected: '$expected'"
+            Write-Host "  actual:   '$actual'"
+            $fail++
+        } else {
+            Write-Host "ok   ed25519"
+            $pass++
+        }
+    }
+}
+
+# Ed25519-signed OTA policy verification integrated with the OTA TLV library.
+$oeadir = Join-Path $build "ota_ed25519"
+New-Item -ItemType Directory -Path $oeadir -Force | Out-Null
+$oealib = Join-Path $oeadir "ota_ed25519.a"
+$oeaout = & $fennec lib (Join-Path $proj "lib/ota_ed25519.fncx") -o $oealib --kernel 2>&1
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "FAIL ota_ed25519 (fennec lib): $oeaout"
+    $fail++
+} else {
+    $oeaexe = Join-Path $oeadir "host$exeExt"
+    $cc = & $hostcc -std=c11 -O2 -Wall -Wextra -Werror -I $oeadir (Join-Path $root "ota_ed25519/host.c") $oealib -o $oeaexe 2>&1
+    if ($LASTEXITCODE -ne 0 -or $cc) {
+        Write-Host "FAIL ota_ed25519 (gcc): $cc"
+        $fail++
+    } else {
+        $actual = Normalize (& $oeaexe 2>&1 | Out-String)
+        $expected = Normalize (Get-Content -LiteralPath (Join-Path $root "ota_ed25519/host.expected") -Raw)
+        if ($actual -ne $expected) {
+            Write-Host "FAIL ota_ed25519 (output mismatch)"
+            Write-Host "  expected: '$expected'"
+            Write-Host "  actual:   '$actual'"
+            $fail++
+        } else {
+            Write-Host "ok   ota_ed25519"
+            $pass++
+        }
+    }
+}
+
 # C ABI library round trip and `ffi` risk report.
 $exdir = Join-Path $build "extern_abi"
 New-Item -ItemType Directory -Path $exdir -Force | Out-Null
@@ -1172,7 +1272,8 @@ if (-not (Get-Command arm-none-eabi-gcc -ErrorAction SilentlyContinue)) {
 $qualityFiles = @(
     "lib/modbus.fncx", "lib/ota.fncx", "lib/framing.fncx",
     "lib/modbus_stream.fncx", "lib/isotp.fncx", "lib/sha256.fncx",
-    "lib/modbus_ascii.fncx", "lib/crc.fncx", "tests/kernel/atomics.fncx",
+    "lib/modbus_ascii.fncx", "lib/crc.fncx", "lib/sha512.fncx",
+    "lib/ed25519.fncx", "lib/ota_ed25519.fncx", "tests/kernel/atomics.fncx",
     "examples/industrial_bridge/bridge.fncx",
     "examples/modbus_gateway/gateway.fncx",
     "examples/ota_updater/updater.fncx"

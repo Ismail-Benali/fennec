@@ -466,6 +466,18 @@ configurations. Both the gateway and the fuzz harness are built and checked as
 `modbus_gateway` and `modbus_gateway_fuzz` by `tests/run.ps1`; Linux CI also
 rebuilds the generated C and runs the fuzz harness under ASan/UBSan.
 
+`tests/modbus_gateway_interop/host.c` adds an independent interoperability check
+using the real `libmodbus` C client: a loopback Modbus TCP server runs the
+generated gateway library while the client issues read and write requests and
+handles the gateway's synthesized exceptions. It covers nine operations,
+including both local and forwarded exception paths, through the public C ABI
+with no changes to the Fennec component. `tests/run.ps1` builds it as
+`modbus_gateway_interop` when the host compiler can find `<modbus/modbus.h>`
+and skips it otherwise; Windows links `-lmodbus -lws2_32`, Unix links
+`-lmodbus -pthread`. CI installs `libmodbus` on Windows and Linux. The
+dependency is test-only: the generated gateway remains allocation-free and has
+no `libmodbus` dependency.
+
 ## Modbus ASCII and CRC helpers
 
 `lib/modbus_ascii.fncx` is a kernel-profile ASCII Modbus framing component for
@@ -563,6 +575,52 @@ corruption checks) against independent C references. The runner cases are
 and power-loss host under ASan/UBSan. CRC-32 is integrity only: the host must
 still verify a cryptographic signature and commit to flash atomically only
 after `Ready`, policy validation and the A/B state machine approve the image.
+
+`lib/ota.fncx` also provides `ota_policy_verify(payload, header_flags, device,
+auth)` with `OtaAuth { key_id, key, required }` for optional HMAC-SHA256
+authentication. Signature TLV kind `5` has a 36-byte value: a little-endian
+32-bit `key_id` plus a 32-byte HMAC-SHA256 tag over the payload with the
+signature TLV removed. It rejects duplicate signature TLVs, a mismatched
+`key_id` (`WrongKey`), or a bad tag (`BadSignature`); a missing signature is
+allowed unless `auth.required` is non-zero. `tests/ota_auth/` checks these
+paths.
+
+## Ed25519 OTA signatures
+
+`lib/sha512.fncx` is an allocation-free SHA-512 implementation with one-shot
+`sha512`, incremental `sha512_new`/`sha512_update`/`sha512_final`, and explicit
+`Sha512Error` results. `lib/ed25519.fncx` builds on it to provide RFC 8032
+Ed25519 verification only (no signing or key generation). `ed25519_verify`
+checks a 64-byte signature against a 32-byte compressed public key;
+`ed25519_verify2(sig, first, second, public_key)` verifies a message presented
+as two slices. Verification rejects non-canonical signature `R`, non-canonical
+scalar `S` (`S >= L`), and non-canonical public keys before returning 1 for a
+valid signature or 0 otherwise. Both libraries are kernel-profile compatible
+and use no heap or libc.
+
+`lib/ota_ed25519.fncx` integrates the verifier with policy validation through
+`OtaEd25519Auth { key_id, public_key, required }` and
+`ota_policy_verify_ed25519(payload, header_flags, device, auth)`. The signature
+TLV still uses kind `5`, but its 68-byte value is a little-endian `key_id`
+followed by the 64-byte Ed25519 signature. The signed message is the complete
+payload with that signature TLV omitted, so the signature may appear before,
+between or after the policy TLV fields. A duplicate kind returns
+`DuplicateKind`, a key id mismatch returns `WrongKey`, and a malformed length,
+invalid key length or failed verification returns `BadSignature`; a missing
+signature returns `MissingSignature` only when `auth.required` is non-zero.
+Policy errors are reported before signature checks.
+
+`tests/ed25519/host.c` covers SHA-512 known vectors including streaming splits
+over multiple blocks and RFC 8032 test vectors, split-message verification,
+tampered signatures/messages/public keys, wrong lengths and non-canonical
+encodings (40 checks). `tests/ota_ed25519/host.c` covers signed payloads with
+the signature at the beginning, middle and end, `ota_build`/`ota_parse` round
+trips, policy failures, wrong keys, tampering, duplicate signatures and
+optional/required unsigned payloads (26 checks). `tests/run.ps1` builds them as
+`ed25519` and `ota_ed25519`; both are in the generated-C quality gate, and Linux
+CI also runs both hosts under ASan/UBSan. These libraries are verification
+primitives: the host still owns trusted key storage, key rotation/revocation,
+secure boot, anti-rollback enforcement and atomic flash commits.
 
 ## Integrated case: dual-bank OTA host and boot rollback
 
@@ -1290,7 +1348,7 @@ emits C from the already-checked AST.
 | `editors/vscode/` | VS Code syntax highlighting, language configuration and snippets |
 | `selfhost/lexer.fnc` | Fennec-written lexer (start of the self-hosted compiler) |
 | `selfhost/parser.fnc` | Fennec-written recursive-descent parser reporting token/statement counters and first error line |
-| `lib/` | Fennec standard-library modules (`str.fnc`, `map.fnc`, `vec.fnc`, `string.fnc`, `path.fnc`, `io.fnc`, `ring.fnc`, `hex.fncx`, `crc.fncx`, `arch_arm.fncx`, `arch_rv32.fncx`, ...) and the reference `modbus.fncx` / `modbus_ascii.fncx` / `ota.fncx` / `framing.fncx` / `modbus_stream.fncx` / `isotp.fncx` components |
+| `lib/` | Fennec standard-library modules (`str.fnc`, `map.fnc`, `vec.fnc`, `string.fnc`, `path.fnc`, `io.fnc`, `ring.fnc`, `hex.fncx`, `crc.fncx`, `sha512.fncx`, `ed25519.fncx`, `arch_arm.fncx`, `arch_rv32.fncx`, ...) and the reference `modbus.fncx` / `modbus_ascii.fncx` / `ota.fncx` / `ota_ed25519.fncx` / `framing.fncx` / `modbus_stream.fncx` / `isotp.fncx` components |
 | `examples/industrial_bridge/` | Kernel-profile SLIP/RTU <-> Modbus TCP gateway component |
 | `examples/modbus_gateway/` | Kernel-profile single-slave RS-485 Modbus RTU <-> Modbus TCP gateway state machine |
 | `examples/ota_updater/` | Kernel-profile streaming FOTA upload with incremental CRC-32, framing integration, policy checks, A/B staging and central boot decision helper |
@@ -1310,6 +1368,10 @@ emits C from the already-checked AST.
 | `tests/isotp/` | ISO-TP classic-CAN and CAN FD transport C host and deterministic fuzz harnesses |
 | `tests/industrial_bridge/` | C host for the industrial bridge example |
 | `tests/modbus_gateway/` | C host simulation and deterministic fuzz harness for the RS-485 Modbus RTU/TCP gateway case |
+| `tests/modbus_gateway_interop/` | Real `libmodbus` TCP client loopback interoperability check against the gateway library |
+| `tests/ota_auth/` | HMAC-SHA256 signed OTA policy host checks |
+| `tests/ed25519/` | SHA-512 and RFC 8032 Ed25519 verification C host checks |
+| `tests/ota_ed25519/` | Ed25519-signed OTA policy C host checks |
 | `tests/ota_updater/` | C host and deterministic fuzz harness for the streaming OTA updater |
 | `tests/ota_installer/` | Integrated dual-bank flash, boot-selection, rollback and NOR power-loss journal simulations for OTA |
 | `tests/ota_isotp/` | End-to-end OTA over ISO-TP host combining classic CAN/COBS and CAN FD/SLIP links with flow control, framing, policy and A/B staging |

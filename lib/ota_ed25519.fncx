@@ -1,0 +1,52 @@
+import "ota"
+import "ed25519"
+
+const OTA_ED25519_KEY_ID_LEN: i32 = 4
+const OTA_ED25519_SIG_LEN: i32 = 64
+
+struct OtaEd25519Auth |>
+    key_id: u32
+    public_key: slice<u8>
+    required: i32
+<|
+
+func ota_ed25519_sig_ok(slice<u8> public_key, slice<u8> payload, i32 sig_off, i32 sig_end, slice<u8> sig) -> i32 |>
+    return ed25519_verify2(sig, payload[0..sig_off], payload[sig_end..len(payload)], public_key)
+<|
+
+func ota_policy_verify_ed25519(slice<u8> payload, u16 header_flags, OtaDevice device, OtaEd25519Auth auth) -> Result<OtaPolicyInfo, OtaPolicyError> |>
+    let info: OtaPolicyInfo = ota_policy_check(payload, header_flags, device)?
+    let n: i32 = len(payload)
+    let off: i32 = 0
+    let seen_sig: i32 = 0
+    let sig_off: i32 = 0
+    let sig_end: i32 = 0
+    let sig: slice<u8> = payload
+    while off < n |>
+        match ota_entry_at(payload, off) |>
+            Ok(e) => |>
+                if e.kind == OTA_TLV_SIGNATURE |>
+                    if seen_sig != 0 |> return Err(OtaPolicyError.DuplicateKind) <|
+                    seen_sig = 1
+                    sig_off = off
+                    sig_end = e.next
+                    sig = e.value
+                <|
+                off = e.next
+            <|
+            Err(_) => |> return Err(OtaPolicyError.BadTlv) <|
+        <|
+    <|
+    if seen_sig == 0 |>
+        if auth.required != 0 |> return Err(OtaPolicyError.MissingSignature) <|
+        return Ok(info)
+    <|
+    if len(sig) != OTA_ED25519_KEY_ID_LEN + OTA_ED25519_SIG_LEN |> return Err(OtaPolicyError.BadSignature) <|
+    if ota_u32le(sig, 0) != auth.key_id |> return Err(OtaPolicyError.WrongKey) <|
+    if len(auth.public_key) != 32 |> return Err(OtaPolicyError.BadSignature) <|
+    let sig_bytes: slice<u8> = sig[OTA_ED25519_KEY_ID_LEN..OTA_ED25519_KEY_ID_LEN + OTA_ED25519_SIG_LEN]
+    if ota_ed25519_sig_ok(auth.public_key, payload, sig_off, sig_end, sig_bytes) == 0 |>
+        return Err(OtaPolicyError.BadSignature)
+    <|
+    return Ok(info)
+<|

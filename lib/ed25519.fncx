@@ -1,0 +1,556 @@
+import "sha512"
+
+struct EdGf |>
+    v: array<i64, 16>
+<|
+
+struct EdPoint |>
+    g: array<EdGf, 4>
+<|
+
+func ed_gf_zero() -> EdGf |>
+    return EdGf{ v: [0 as i64; 16] }
+<|
+
+func ed_gf_one() -> EdGf |>
+    let r: EdGf = ed_gf_zero()
+    r.v[0] = 1
+    return r
+<|
+
+func ed_gf_121665() -> EdGf |>
+    let r: EdGf = ed_gf_zero()
+    r.v[0] = 0xdb41 as i64
+    r.v[1] = 1 as i64
+    return r
+<|
+
+func ed_gf_d() -> EdGf |>
+    return EdGf{ v: [
+        0x78a3 as i64, 0x1359 as i64, 0x4dca as i64, 0x75eb as i64,
+        0xd8ab as i64, 0x4141 as i64, 0x0a4d as i64, 0x0070 as i64,
+        0xe898 as i64, 0x7779 as i64, 0x4079 as i64, 0x8cc7 as i64,
+        0xfe73 as i64, 0x2b6f as i64, 0x6cee as i64, 0x5203 as i64
+    ] }
+<|
+
+func ed_gf_d2() -> EdGf |>
+    return EdGf{ v: [
+        0xf159 as i64, 0x26b2 as i64, 0x9b94 as i64, 0xebd6 as i64,
+        0xb156 as i64, 0x8283 as i64, 0x149a as i64, 0x00e0 as i64,
+        0xd130 as i64, 0xeef3 as i64, 0x80f2 as i64, 0x198e as i64,
+        0xfce7 as i64, 0x56df as i64, 0xd9dc as i64, 0x2406 as i64
+    ] }
+<|
+
+func ed_gf_x() -> EdGf |>
+    return EdGf{ v: [
+        0xd51a as i64, 0x8f25 as i64, 0x2d60 as i64, 0xc956 as i64,
+        0xa7b2 as i64, 0x9525 as i64, 0xc760 as i64, 0x692c as i64,
+        0xdc5c as i64, 0xfdd6 as i64, 0xe231 as i64, 0xc0a4 as i64,
+        0x53fe as i64, 0xcd6e as i64, 0x36d3 as i64, 0x2169 as i64
+    ] }
+<|
+
+func ed_gf_y() -> EdGf |>
+    return EdGf{ v: [
+        0x6658 as i64, 0x6666 as i64, 0x6666 as i64, 0x6666 as i64,
+        0x6666 as i64, 0x6666 as i64, 0x6666 as i64, 0x6666 as i64,
+        0x6666 as i64, 0x6666 as i64, 0x6666 as i64, 0x6666 as i64,
+        0x6666 as i64, 0x6666 as i64, 0x6666 as i64, 0x6666 as i64
+    ] }
+<|
+
+func ed_gf_i() -> EdGf |>
+    return EdGf{ v: [
+        0xa0b0 as i64, 0x4a0e as i64, 0x1b27 as i64, 0xc4ee as i64,
+        0xe478 as i64, 0xad2f as i64, 0x1806 as i64, 0x2f43 as i64,
+        0xd7a7 as i64, 0x3dfb as i64, 0x0099 as i64, 0x2b4d as i64,
+        0xdf0b as i64, 0x4fc1 as i64, 0x2480 as i64, 0x2b83 as i64
+    ] }
+<|
+
+func ed_point_zero() -> EdPoint |>
+    let z: EdGf = ed_gf_zero()
+    return EdPoint{ g: [z, z, z, z] }
+<|
+
+func ed_set(ptr<EdGf> o, ptr<EdGf> a) -> void |>
+    unsafe |>
+        let i: i32 = 0
+        while i < 16 |>
+            o.v[i] = a.v[i]
+            i = i + 1
+        <|
+    <|
+<|
+
+func ed_car(ptr<EdGf> o) -> void |>
+    unsafe |>
+        let i: i32 = 0
+        while i < 16 |>
+            o.v[i] = o.v[i] + 65536
+            let c: i64 = o.v[i] >> 16
+            if i < 15 |>
+                o.v[i + 1] = o.v[i + 1] + (c - 1)
+            <| else |>
+                o.v[0] = o.v[0] + (c - 1) + 37 * (c - 1)
+            <|
+            o.v[i] = o.v[i] - (c << 16)
+            i = i + 1
+        <|
+    <|
+<|
+
+func ed_sel(ptr<EdGf> p, ptr<EdGf> q, i32 b) -> void |>
+    unsafe |>
+        let mask: i64 = 0
+        if b != 0 |>
+            mask = -1
+        <|
+        let i: i32 = 0
+        while i < 16 |>
+            let t: i64 = mask & (p.v[i] ^ q.v[i])
+            p.v[i] = p.v[i] ^ t
+            q.v[i] = q.v[i] ^ t
+            i = i + 1
+        <|
+    <|
+<|
+
+func ed_pack25519(slice<u8> o, ptr<EdGf> n) -> void |>
+    unsafe |>
+        let t: EdGf = ed_gf_zero()
+        let m: EdGf = ed_gf_zero()
+        ed_set(&t, n)
+        ed_car(&t)
+        ed_car(&t)
+        ed_car(&t)
+        let j: i32 = 0
+        while j < 2 |>
+            m.v[0] = t.v[0] - 0xffed
+            let i: i32 = 1
+            while i < 15 |>
+                m.v[i] = t.v[i] - 0xffff - ((m.v[i - 1] >> 16) & 1)
+                m.v[i - 1] = m.v[i - 1] & 0xffff
+                i = i + 1
+            <|
+            m.v[15] = t.v[15] - 0x7fff - ((m.v[14] >> 16) & 1)
+            let b: i32 = ((m.v[15] >> 16) & 1) as i32
+            m.v[14] = m.v[14] & 0xffff
+            ed_sel(&t, &m, 1 - b)
+            j = j + 1
+        <|
+        let k: i32 = 0
+        while k < 16 |>
+            o[2 * k] = (t.v[k] & 0xff) as u8
+            o[2 * k + 1] = ((t.v[k] >> 8) & 0xff) as u8
+            k = k + 1
+        <|
+    <|
+<|
+
+func ed_unpack25519(ptr<EdGf> o, slice<u8> n) -> void |>
+    unsafe |>
+        let i: i32 = 0
+        while i < 16 |>
+            o.v[i] = (n[2 * i] as i64) + ((n[2 * i + 1] as i64) << 8)
+            i = i + 1
+        <|
+        o.v[15] = o.v[15] & 0x7fff
+    <|
+<|
+
+func ed_a(ptr<EdGf> o, ptr<EdGf> a, ptr<EdGf> b) -> void |>
+    unsafe |>
+        let i: i32 = 0
+        while i < 16 |>
+            o.v[i] = a.v[i] + b.v[i]
+            i = i + 1
+        <|
+    <|
+<|
+
+func ed_z(ptr<EdGf> o, ptr<EdGf> a, ptr<EdGf> b) -> void |>
+    unsafe |>
+        let i: i32 = 0
+        while i < 16 |>
+            o.v[i] = a.v[i] - b.v[i]
+            i = i + 1
+        <|
+    <|
+<|
+
+func ed_mul(ptr<EdGf> o, ptr<EdGf> a, ptr<EdGf> b) -> void |>
+    unsafe |>
+        let t: array<i64, 31> = [0 as i64; 31]
+        let i: i32 = 0
+        while i < 16 |>
+            let j: i32 = 0
+            while j < 16 |>
+                t[i + j] = t[i + j] + a.v[i] * b.v[j]
+                j = j + 1
+            <|
+            i = i + 1
+        <|
+        i = 0
+        while i < 15 |>
+            t[i] = t[i] + 38 * t[i + 16]
+            i = i + 1
+        <|
+        i = 0
+        while i < 16 |>
+            o.v[i] = t[i]
+            i = i + 1
+        <|
+        ed_car(o)
+        ed_car(o)
+    <|
+<|
+
+func ed_sq(ptr<EdGf> o, ptr<EdGf> a) -> void |>
+    ed_mul(o, a, a)
+<|
+
+func ed_inv25519(ptr<EdGf> o, ptr<EdGf> i) -> void |>
+    unsafe |>
+        let c: EdGf = ed_gf_zero()
+        ed_set(&c, i)
+        let a: i32 = 253
+        while a >= 0 |>
+            ed_sq(&c, &c)
+            if a != 2 && a != 4 |>
+                ed_mul(&c, &c, i)
+            <|
+            a = a - 1
+        <|
+        ed_set(o, &c)
+    <|
+<|
+
+func ed_pow2523(ptr<EdGf> o, ptr<EdGf> i) -> void |>
+    unsafe |>
+        let c: EdGf = ed_gf_zero()
+        ed_set(&c, i)
+        let a: i32 = 250
+        while a >= 0 |>
+            ed_sq(&c, &c)
+            if a != 1 |>
+                ed_mul(&c, &c, i)
+            <|
+            a = a - 1
+        <|
+        ed_set(o, &c)
+    <|
+<|
+
+func ed_par25519(ptr<EdGf> a) -> i32 |>
+    unsafe |>
+        let d: array<u8, 32> = [0 as u8; 32]
+        ed_pack25519(d[0..32], a)
+        return (d[0] & 1) as i32
+    <|
+<|
+
+func ed_ct_equal32(slice<u8> a, slice<u8> b) -> i32 |>
+    let diff: u32 = 0 as u32
+    let i: i32 = 0
+    while i < 32 |>
+        diff = diff | ((a[i] ^ b[i]) as u32)
+        i = i + 1
+    <|
+    if diff == (0 as u32) |> return 1 <|
+    return 0
+<|
+
+func ed_gf_equal(ptr<EdGf> a, ptr<EdGf> b) -> i32 |>
+    unsafe |>
+        let ca: array<u8, 32> = [0 as u8; 32]
+        let cb: array<u8, 32> = [0 as u8; 32]
+        ed_pack25519(ca[0..32], a)
+        ed_pack25519(cb[0..32], b)
+        return ed_ct_equal32(ca[0..32], cb[0..32])
+    <|
+<|
+
+func ed_add(ptr<EdPoint> p, ptr<EdPoint> q) -> void |>
+    unsafe |>
+        let d2: EdGf = ed_gf_d2()
+        let a: EdGf = ed_gf_zero()
+        let b: EdGf = ed_gf_zero()
+        let c: EdGf = ed_gf_zero()
+        let d: EdGf = ed_gf_zero()
+        let t: EdGf = ed_gf_zero()
+        let e: EdGf = ed_gf_zero()
+        let f: EdGf = ed_gf_zero()
+        let g: EdGf = ed_gf_zero()
+        let h: EdGf = ed_gf_zero()
+        ed_z(&a, &p.g[1], &p.g[0])
+        ed_z(&t, &q.g[1], &q.g[0])
+        ed_mul(&a, &a, &t)
+        ed_a(&b, &p.g[0], &p.g[1])
+        ed_a(&t, &q.g[0], &q.g[1])
+        ed_mul(&b, &b, &t)
+        ed_mul(&c, &p.g[3], &q.g[3])
+        ed_mul(&c, &c, &d2)
+        ed_mul(&d, &p.g[2], &q.g[2])
+        ed_a(&d, &d, &d)
+        ed_z(&e, &b, &a)
+        ed_z(&f, &d, &c)
+        ed_a(&g, &d, &c)
+        ed_a(&h, &b, &a)
+        ed_mul(&p.g[0], &e, &f)
+        ed_mul(&p.g[1], &h, &g)
+        ed_mul(&p.g[2], &g, &f)
+        ed_mul(&p.g[3], &e, &h)
+    <|
+<|
+
+func ed_cswap(ptr<EdPoint> p, ptr<EdPoint> q, i32 b) -> void |>
+    unsafe |>
+        let i: i32 = 0
+        while i < 4 |>
+            ed_sel(&p.g[i], &q.g[i], b)
+            i = i + 1
+        <|
+    <|
+<|
+
+func ed_pack(slice<u8> r, ptr<EdPoint> p) -> void |>
+    unsafe |>
+        let zi: EdGf = ed_gf_zero()
+        let tx: EdGf = ed_gf_zero()
+        let ty: EdGf = ed_gf_zero()
+        ed_inv25519(&zi, &p.g[2])
+        ed_mul(&tx, &p.g[0], &zi)
+        ed_mul(&ty, &p.g[1], &zi)
+        ed_pack25519(r, &ty)
+        if ed_par25519(&tx) != 0 |>
+            r[31] = r[31] ^ (128 as u8)
+        <|
+    <|
+<|
+
+func ed_scalarmult(ptr<EdPoint> p, ptr<EdPoint> q, slice<u8> s) -> void |>
+    unsafe |>
+        let z0: EdGf = ed_gf_zero()
+        let o1: EdGf = ed_gf_one()
+        ed_set(&p.g[0], &z0)
+        ed_set(&p.g[1], &o1)
+        ed_set(&p.g[2], &o1)
+        ed_set(&p.g[3], &z0)
+        let i: i32 = 255
+        while i >= 0 |>
+            let byte_i: i32 = i / 8
+            let sb: u32 = s[byte_i] as u32
+            let b: i32 = ((sb >> (i & 7)) & (1 as u32)) as i32
+            ed_cswap(p, q, b)
+            ed_add(q, p)
+            ed_add(p, p)
+            ed_cswap(p, q, b)
+            i = i - 1
+        <|
+    <|
+<|
+
+func ed_scalarbase(ptr<EdPoint> p, slice<u8> s) -> void |>
+    unsafe |>
+        let q: EdPoint = ed_point_zero()
+        let x: EdGf = ed_gf_x()
+        let y: EdGf = ed_gf_y()
+        let one: EdGf = ed_gf_one()
+        ed_set(&q.g[0], &x)
+        ed_set(&q.g[1], &y)
+        ed_set(&q.g[2], &one)
+        ed_mul(&q.g[3], &x, &y)
+        ed_scalarmult(p, &q, s)
+    <|
+<|
+
+func ed_l_byte(i32 i) -> i32 |>
+    match i |>
+        0 => |> return 0xed <|
+        1 => |> return 0xd3 <|
+        2 => |> return 0xf5 <|
+        3 => |> return 0x5c <|
+        4 => |> return 0x1a <|
+        5 => |> return 0x63 <|
+        6 => |> return 0x12 <|
+        7 => |> return 0x58 <|
+        8 => |> return 0xd6 <|
+        9 => |> return 0x9c <|
+        10 => |> return 0xf7 <|
+        11 => |> return 0xa2 <|
+        12 => |> return 0xde <|
+        13 => |> return 0xf9 <|
+        14 => |> return 0xde <|
+        15 => |> return 0x14 <|
+        31 => |> return 0x10 <|
+        _ => |> return 0 <|
+    <|
+<|
+
+func ed_sc_less_l(slice<u8> s) -> i32 |>
+    let i: i32 = 31
+    while i >= 0 |>
+        let b: i32 = s[i] as i32
+        let lb: i32 = ed_l_byte(i)
+        if b < lb |> return 1 <|
+        if b > lb |> return 0 <|
+        i = i - 1
+    <|
+    return 0
+<|
+
+func ed_y_canonical(slice<u8> pk) -> i32 |>
+    let top: i32 = (pk[31] as i32) & 0x7f
+    if top < 0x7f |> return 1 <|
+    let i: i32 = 30
+    while i >= 1 |>
+        if (pk[i] as i32) != 0xff |> return 1 <|
+        i = i - 1
+    <|
+    if (pk[0] as i32) < 0xed |> return 1 <|
+    return 0
+<|
+
+func ed_reduce(slice<u8> r, slice<u8> h) -> void |>
+    let x: array<i64, 64> = [0 as i64; 64]
+    let l: array<i64, 32> = [0 as i64; 32]
+    l[0] = 0xed
+    l[1] = 0xd3
+    l[2] = 0xf5
+    l[3] = 0x5c
+    l[4] = 0x1a
+    l[5] = 0x63
+    l[6] = 0x12
+    l[7] = 0x58
+    l[8] = 0xd6
+    l[9] = 0x9c
+    l[10] = 0xf7
+    l[11] = 0xa2
+    l[12] = 0xde
+    l[13] = 0xf9
+    l[14] = 0xde
+    l[15] = 0x14
+    l[31] = 0x10
+    let i: i32 = 0
+    while i < 64 |>
+        x[i] = h[i] as i64
+        i = i + 1
+    <|
+    i = 63
+    while i >= 32 |>
+        let carry: i64 = 0
+        let j: i32 = i - 32
+        while j < i - 12 |>
+            let li: i64 = l[j - (i - 32)]
+            x[j] = x[j] + carry - 16 * x[i] * li
+            carry = (x[j] + 128) >> 8
+            x[j] = x[j] - (carry << 8)
+            j = j + 1
+        <|
+        x[j] = x[j] + carry
+        x[i] = 0
+        i = i - 1
+    <|
+    let carry2: i64 = 0
+    let j2: i32 = 0
+    while j2 < 32 |>
+        x[j2] = x[j2] + carry2 - (x[31] >> 4) * l[j2]
+        carry2 = x[j2] >> 8
+        x[j2] = x[j2] & 255
+        j2 = j2 + 1
+    <|
+    j2 = 0
+    while j2 < 32 |>
+        x[j2] = x[j2] - carry2 * l[j2]
+        j2 = j2 + 1
+    <|
+    let k: i32 = 0
+    while k < 32 |>
+        x[k + 1] = x[k + 1] + (x[k] >> 8)
+        r[k] = (x[k] & 255) as u8
+        k = k + 1
+    <|
+<|
+
+func ed_unpackneg(ptr<EdPoint> r, slice<u8> p) -> i32 |>
+    unsafe |>
+        let dconst: EdGf = ed_gf_d()
+        let iconst: EdGf = ed_gf_i()
+        let zero: EdGf = ed_gf_zero()
+        let one: EdGf = ed_gf_one()
+        let t: EdGf = ed_gf_zero()
+        let chk: EdGf = ed_gf_zero()
+        let num: EdGf = ed_gf_zero()
+        let den: EdGf = ed_gf_zero()
+        let den2: EdGf = ed_gf_zero()
+        let den4: EdGf = ed_gf_zero()
+        let den6: EdGf = ed_gf_zero()
+        ed_set(&r.g[2], &one)
+        ed_unpack25519(&r.g[1], p)
+        ed_sq(&num, &r.g[1])
+        ed_mul(&den, &num, &dconst)
+        ed_z(&num, &num, &r.g[2])
+        ed_a(&den, &r.g[2], &den)
+        ed_sq(&den2, &den)
+        ed_sq(&den4, &den2)
+        ed_mul(&den6, &den4, &den2)
+        ed_mul(&t, &den6, &num)
+        ed_mul(&t, &t, &den)
+        ed_pow2523(&t, &t)
+        ed_mul(&t, &t, &num)
+        ed_mul(&t, &t, &den)
+        ed_mul(&t, &t, &den)
+        ed_mul(&r.g[0], &t, &den)
+        ed_sq(&chk, &r.g[0])
+        ed_mul(&chk, &chk, &den)
+        if ed_gf_equal(&chk, &num) == 0 |>
+            ed_mul(&r.g[0], &r.g[0], &iconst)
+        <|
+        ed_sq(&chk, &r.g[0])
+        ed_mul(&chk, &chk, &den)
+        if ed_gf_equal(&chk, &num) == 0 |>
+            return -1
+        <|
+        let sign: i32 = ((p[31] as u32) >> 7) as i32
+        if ed_par25519(&r.g[0]) == sign |>
+            ed_z(&r.g[0], &zero, &r.g[0])
+        <|
+        ed_mul(&r.g[3], &r.g[0], &r.g[1])
+        return 0
+    <|
+<|
+
+func ed25519_verify2(slice<u8> signature, slice<u8> msg_a, slice<u8> msg_b, slice<u8> public_key) -> i32 |>
+    if len(signature) != 64 |> return 0 <|
+    if len(public_key) != 32 |> return 0 <|
+    if ed_y_canonical(public_key) == 0 |> return 0 <|
+    if ed_sc_less_l(signature[32..64]) == 0 |> return 0 <|
+    unsafe |>
+        let q: EdPoint = ed_point_zero()
+        if ed_unpackneg(&q, public_key) != 0 |> return 0 <|
+        let h: array<u8, 64> = [0 as u8; 64]
+        let hs: Sha512 = sha512_new()
+        sha512_update(&hs, signature[0..32])
+        sha512_update(&hs, public_key)
+        sha512_update(&hs, msg_a)
+        sha512_update(&hs, msg_b)
+        let hr: Result<i32, Sha512Error> = sha512_final(&hs, h[0..64])
+        if !hr.ok |> return 0 <|
+        let sc: array<u8, 32> = [0 as u8; 32]
+        ed_reduce(sc[0..32], h[0..64])
+        let p: EdPoint = ed_point_zero()
+        ed_scalarmult(&p, &q, sc[0..32])
+        ed_scalarbase(&q, signature[32..64])
+        ed_add(&p, &q)
+        let t: array<u8, 32> = [0 as u8; 32]
+        ed_pack(t[0..32], &p)
+        return ed_ct_equal32(t[0..32], signature[0..32])
+    <|
+<|
+
+func ed25519_verify(slice<u8> signature, slice<u8> message, slice<u8> public_key) -> i32 |>
+    return ed25519_verify2(signature, message, message[0..0], public_key)
+<|

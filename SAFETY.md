@@ -374,6 +374,11 @@ exceptions, timeout sequences, corrupted responses, arbitrary byte streams,
 partial frames, duplicate replay and invalid configs; Linux CI also runs this
 harness under ASan/UBSan. Its fixed-size state is reentrant only when a
 separate `Gateway` value is owned by one execution context at a time.
+`tests/modbus_gateway_interop/host.c` drives the generated gateway over TCP
+with the real `libmodbus` client across read/write and exception paths. This
+checks C ABI and wire interoperability only; `libmodbus` is a test-only
+dependency, not part of the generated component, and interoperability with one
+client library does not prove conformance to every Modbus device.
 
 `lib/modbus_ascii.fncx` is an allocation-free ASCII Modbus framing component:
 it validates `:` start and CR/LF end delimiters, even hex length, hex digits,
@@ -430,6 +435,25 @@ an integrity check, not authentication: the host must separately verify a
 cryptographic signature and secure-boot/anti-rollback policy. The updater and
 A/B components do not write flash, verify signatures or provide
 confidentiality.
+
+`ota_policy_verify` adds optional HMAC-SHA256 authentication with a key id and
+32-byte tag in signature TLV kind `5` (36-byte value), excluding that TLV from
+the authenticated payload bytes. `lib/ota_ed25519.fncx` adds
+`ota_policy_verify_ed25519` with `OtaEd25519Auth { key_id, public_key,
+required }`; signature TLV kind `5` is then a 68-byte little-endian key id plus
+64-byte Ed25519 signature, again excluding that TLV from the signed message.
+Both reject duplicate signature TLVs, mismatched key ids and bad lengths/tags;
+a missing signature is accepted only when `required` is zero, and policy
+validation runs before signature verification. `lib/ed25519.fncx` verifies
+RFC 8032 signatures using allocation-free SHA-512 and rejects non-canonical
+`R`, `S >= L` and non-canonical compressed public keys. These are verification
+primitives only: no signing or key generation is provided, and the libraries
+do not protect trusted public keys, key storage, rotation/revocation, secure
+boot, fault injection or hardware anti-rollback. The host must supply and
+protect trust anchors, bind key ids to authorized keys and still enforce its
+boot policy. `tests/ota_auth/`, `tests/ed25519/` and `tests/ota_ed25519/`
+exercise these paths, including vector, tampering, malformed and non-canonical
+cases.
 
 `ota_boot_decide` centralizes boot selection as a pure decision helper over
 `OtaAB`: it returns stable, stable-repair, trial, rollback, rollback-bad-image
@@ -578,8 +602,10 @@ contract.
    sanitizers where the target supports them (ASan/UBSan on hosted builds).
   Run the deterministic fuzz/tests (`tests/modbus`, `tests/ota`,
   `tests/framing`, `tests/modbus_stream`, `tests/isotp`,
-  `tests/industrial_bridge`, `tests/modbus_gateway`, `tests/ota_updater`,
-  `tests/ota_installer`, `tests/modbus_ascii`, `tests/crc`,
+  `tests/industrial_bridge`, `tests/modbus_gateway`,
+  `tests/modbus_gateway_interop`, `tests/ota_updater`,
+  `tests/ota_installer`, `tests/ota_auth`, `tests/ed25519`,
+  `tests/ota_ed25519`, `tests/modbus_ascii`, `tests/crc`,
   `tests/runtime_safety`, `tests/arch_arm`, `tests/arch_rv32`,
   `tests/asm_external`, `tests/minimal`, `tests/kernel`,
   `tests/kernel_negative`) and add tests for every new parser or boundary.

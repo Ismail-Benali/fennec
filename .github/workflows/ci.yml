@@ -18,6 +18,7 @@ jobs:
           update: true
           install: >-
             mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-libmodbus
             mingw-w64-ucrt-x86_64-arm-none-eabi-gcc
             mingw-w64-ucrt-x86_64-riscv64-unknown-elf-gcc
             mingw-w64-ucrt-x86_64-qemu
@@ -43,7 +44,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $files = @("lib/modbus.fncx", "lib/ota.fncx", "lib/framing.fncx",
             "lib/modbus_stream.fncx", "lib/isotp.fncx", "lib/sha256.fncx",
-            "lib/modbus_ascii.fncx", "lib/crc.fncx", "tests/kernel/atomics.fncx",
+            "lib/modbus_ascii.fncx", "lib/crc.fncx", "lib/sha512.fncx",
+            "lib/ed25519.fncx", "lib/ota_ed25519.fncx", "tests/kernel/atomics.fncx",
             "examples/industrial_bridge/bridge.fncx",
             "examples/modbus_gateway/gateway.fncx",
             "examples/ota_updater/updater.fncx")
@@ -57,7 +59,7 @@ jobs:
       - name: Install compilers and emulators
         run: |
           sudo apt-get update
-          sudo apt-get install -y gcc binutils qemu-system-arm qemu-system-misc gcc-arm-none-eabi
+          sudo apt-get install -y gcc binutils libmodbus-dev qemu-system-arm qemu-system-misc gcc-arm-none-eabi
           sudo apt-get install -y gcc-riscv64-unknown-elf || true
           sudo apt-get install -y qemu-system-riscv || true
       - name: Positive, fuzz, minimal, kernel and QEMU tests
@@ -74,7 +76,8 @@ jobs:
           python tools/fennec_tools.py c-quality \
             lib/modbus.fncx lib/ota.fncx lib/framing.fncx \
             lib/modbus_stream.fncx lib/isotp.fncx lib/sha256.fncx \
-            lib/modbus_ascii.fncx lib/crc.fncx tests/kernel/atomics.fncx \
+            lib/modbus_ascii.fncx lib/crc.fncx lib/sha512.fncx \
+            lib/ed25519.fncx lib/ota_ed25519.fncx tests/kernel/atomics.fncx \
             examples/industrial_bridge/bridge.fncx \
             examples/modbus_gateway/gateway.fncx \
             examples/ota_updater/updater.fncx \
@@ -188,6 +191,30 @@ jobs:
           tr -d '\r' < tests/ota_isotp/host.expected > tests/build/sanitize_ota_isotp/expected.txt
           tr -d '\r' < tests/build/sanitize_ota_isotp/actual.raw > tests/build/sanitize_ota_isotp/actual.txt
           diff -u tests/build/sanitize_ota_isotp/expected.txt tests/build/sanitize_ota_isotp/actual.txt
+      - name: Ed25519 and OTA Ed25519 hosts with ASan and UBSan
+        run: |
+          set -e
+          mkdir -p tests/build/sanitize_ed25519 tests/build/sanitize_ota_ed25519
+          ./fennec lib lib/ed25519.fncx -o tests/build/sanitize_ed25519/ed25519.a --kernel
+          gcc -std=c11 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer \
+            -I tests/build/sanitize_ed25519 \
+            tests/build/sanitize_ed25519/ed25519.c tests/ed25519/host.c \
+            -o tests/build/sanitize_ed25519/host -lm
+          ASAN_OPTIONS=detect_leaks=0 UBSAN_OPTIONS=halt_on_error=1 \
+            tests/build/sanitize_ed25519/host > tests/build/sanitize_ed25519/actual.raw
+          tr -d '\r' < tests/ed25519/host.expected > tests/build/sanitize_ed25519/expected.txt
+          tr -d '\r' < tests/build/sanitize_ed25519/actual.raw > tests/build/sanitize_ed25519/actual.txt
+          diff -u tests/build/sanitize_ed25519/expected.txt tests/build/sanitize_ed25519/actual.txt
+          ./fennec lib lib/ota_ed25519.fncx -o tests/build/sanitize_ota_ed25519/ota_ed25519.a --kernel
+          gcc -std=c11 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer \
+            -I tests/build/sanitize_ota_ed25519 \
+            tests/build/sanitize_ota_ed25519/ota_ed25519.c tests/ota_ed25519/host.c \
+            -o tests/build/sanitize_ota_ed25519/host -lm
+          ASAN_OPTIONS=detect_leaks=0 UBSAN_OPTIONS=halt_on_error=1 \
+            tests/build/sanitize_ota_ed25519/host > tests/build/sanitize_ota_ed25519/actual.raw
+          tr -d '\r' < tests/ota_ed25519/host.expected > tests/build/sanitize_ota_ed25519/expected.txt
+          tr -d '\r' < tests/build/sanitize_ota_ed25519/actual.raw > tests/build/sanitize_ota_ed25519/actual.txt
+          diff -u tests/build/sanitize_ota_ed25519/expected.txt tests/build/sanitize_ota_ed25519/actual.txt
       - name: Modbus ASCII fuzz with ASan and UBSan
         run: |
           set -e
@@ -226,7 +253,7 @@ jobs:
       - name: Install Clang
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang binutils
+          sudo apt-get install -y clang binutils libmodbus-dev
       - name: Compiler with Clang
         run: |
           clang -std=c11 -O2 -Wall -Wextra fennec_lexer.c fennec_parser.c \
