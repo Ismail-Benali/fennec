@@ -186,56 +186,54 @@ static char *gen_builtin(CG *g, Expr *e, int *handled) {
         if (n == 2)
             return fmt("__asm__ __volatile__(%s ::: %s)",
                        gen_expr(g, a[0]), gen_asm_clobbers(a[1]));
-        if (n == 7 || n == 8) {
-            int id = g->label++;
-            char *pn = fmt("__fennec_asm_p_%d", id);
-            char *on = fmt("__fennec_asm_o_%d", id);
-            char *p2n = fmt("__fennec_asm_p2_%d", id);
-            char *o2n = fmt("__fennec_asm_o2_%d", id);
-            char *in = fmt("__fennec_asm_i_%d", id);
-            char *clob2 = (n == 8) ? gen_asm_clobbers(a[7]) : xstrdup("");
-            char *p = gen_expr(g, a[2]);
-            char *p2 = gen_expr(g, a[4]);
-            char *iv = gen_expr(g, a[6]);
-            char *tpl = gen_expr(g, a[0]);
-            char *out1 = gen_expr(g, a[1]);
-            char *out2 = gen_expr(g, a[3]);
-            char *in1 = gen_expr(g, a[5]);
-            return fmt("__extension__ ({ __auto_type %s = (%s); "
-                       "__typeof__(*%s) %s = *%s; "
-                       "__auto_type %s = (%s); "
-                       "__typeof__(*%s) %s = *%s; "
-                       "__typeof__(*%s) %s = (%s); "
-                       "__asm__ __volatile__(%s : %s(%s), %s(%s) : "
-                       "%s(%s)%s); "
-                       "*%s = %s; "
-                       "*%s = %s; %s; })",
-                       pn, p, pn, on, pn,
-                       p2n, p2, p2n, o2n, p2n,
-                       pn, in, iv,
-                       tpl, out1, on, out2, o2n, in1, in,
-                       clob2[0] ? fmt(" : %s", clob2) : "",
-                       pn, on, p2n, o2n, on);
-        }
         int id = g->label++;
-        char *pn = fmt("__fennec_asm_p_%d", id);
-        char *on = fmt("__fennec_asm_o_%d", id);
-        char *in = fmt("__fennec_asm_i_%d", id);
-        char *clob = (n == 6) ? gen_asm_clobbers(a[5]) : xstrdup("");
-        char *p = gen_expr(g, a[2]);
-        char *iv = gen_expr(g, a[4]);
+        int has_clobber = (n % 2 == 0);
+        int pair_end = has_clobber ? n - 1 : n;
+        int nops = (pair_end - 1) / 2;
         char *tpl = gen_expr(g, a[0]);
-        char *out1 = gen_expr(g, a[1]);
-        char *in1 = gen_expr(g, a[3]);
-        return fmt("__extension__ ({ __auto_type %s = (%s); "
-                   "__typeof__(*%s) %s = *%s; "
-                   "__typeof__(*%s) %s = (%s); "
-                   "__asm__ __volatile__(%s : %s(%s) : %s(%s)%s); "
-                   "*%s = %s; %s; })",
-                   pn, p, pn, on, pn, pn, in, iv,
-                   tpl, out1, on, in1, in,
-                   clob[0] ? fmt(" : %s", clob) : "",
-                   pn, on, on);
+        char *decls = xstrdup("");
+        char *outs = xstrdup("");
+        char *ins = xstrdup("");
+        char *stores = xstrdup("");
+        char *retname = NULL;
+        for (int i = 0; i < nops; i++) {
+            Expr *ce = a[1 + 2 * i];
+            Expr *ve = a[2 + 2 * i];
+            char *cons = gen_expr(g, ce);
+            int is_out = ce->kind == EX_STRING && ce->u.sval[0] &&
+                         (ce->u.sval[0] == '=' || ce->u.sval[0] == '+');
+            if (is_out) {
+                char *pn = fmt("__fennec_asm_p_%d_%d", id, i);
+                char *on = fmt("__fennec_asm_o_%d_%d", id, i);
+                char *p = gen_expr(g, ve);
+                decls = fmt("%s __auto_type %s = (%s); "
+                            "__typeof__(*%s) %s = *%s;",
+                            decls, pn, p, pn, on, pn);
+                outs = fmt("%s%s%s(%s)", outs, outs[0] ? ", " : "",
+                           cons, on);
+                stores = fmt("%s *%s = %s;", stores, pn, on);
+                if (!retname) retname = xstrdup(on);
+            } else {
+                char *in = fmt("__fennec_asm_i_%d_%d", id, i);
+                char *v = gen_expr(g, ve);
+                decls = fmt("%s __auto_type %s = (%s);", decls, in, v);
+                ins = fmt("%s%s%s(%s)", ins, ins[0] ? ", " : "",
+                          cons, in);
+            }
+        }
+        char *clob = has_clobber ? gen_asm_clobbers(a[pair_end]) : xstrdup("");
+        char *tail = xstrdup("");
+        if (ins[0])
+            tail = fmt(" : %s", ins);
+        if (clob[0]) {
+            if (ins[0])
+                tail = fmt("%s : %s", tail, clob);
+            else
+                tail = fmt(" :  : %s", clob);
+        }
+        return fmt("__extension__ ({ %s __asm__ __volatile__(%s : %s%s); "
+                   "%s %s; })",
+                   decls, tpl, outs, tail, stores, retname ? retname : "0");
     }
     if (!strcmp(name, "read_bytes")) { g->rt_file_read_bytes = 1; return fmt("__fennec_read_bytes(%s)", gen_expr(g, a[0])); }
     if (!strcmp(name, "write_bytes")) {

@@ -1,0 +1,8 @@
+sum4=10
+const=123
+const_out=123
+const_clobber=77
+rw acc=15 r=15
+rw=15
+two x=10 y=27 r=10
+two_out=37

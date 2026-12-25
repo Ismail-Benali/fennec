@@ -3,6 +3,10 @@
 
 #include <stddef.h>
 
+#define FENNEC_ASM_MAX_OUTPUTS 2
+#define FENNEC_ASM_MAX_INPUTS 4
+#define FENNEC_ASM_MAX_OPERANDS (FENNEC_ASM_MAX_OUTPUTS + FENNEC_ASM_MAX_INPUTS)
+
 /* ------------------------------------------------------------------ */
 /* Tokens                                                              */
 /* ------------------------------------------------------------------ */
@@ -251,6 +255,7 @@ Program *fennec_parse(Token *tokens, int count, const char *filename);
 void     fennec_semantic(Program *prog, const char *filename);
 void     fennec_semantic_lib(Program *prog, const char *filename);
 void     fennec_semantic_kernel_lib(Program *prog, const char *filename);
+void     fennec_set_asm_target(const char *target);
 typedef struct {
     int freestanding; /* no libc prelude; hooks + __fennec_entry */
     int library;      /* static-library build: exported runtime init/cleanup */

@@ -161,20 +161,33 @@ On targets without native atomics the toolchain may emit calls into
 
 - `asm(template)` - volatile GNU asm, no operands;
 - `asm(template, clobbers)` - volatile asm with comma-separated clobbers;
-- `asm(template, out_constraint, out_ptr, in_constraint, in_value [, clobbers])`
-  - one output `%0` and one input `%1`;
-- `asm(template, out1_constraint, out1_ptr, out2_constraint, out2_ptr,
-  in_constraint, in_value [, clobbers])` - two outputs `%0`/`%1` and one input
-  `%2`; the two output pointers must have the same element type, the sequence
-  stores both results, and the expression yields the first output.
+- `asm(template, constraint1, operand1, constraint2, operand2, ... [, clobbers])`
+  - ordered operand pairs. Constraints beginning with `=` or `+` are outputs;
+  others are inputs. Outputs must precede inputs, at least one output is
+  required, and at most two outputs and four inputs may be supplied. Output
+  operands are non-void raw pointers of one shared element type `T`; input
+  values must have type `T`. With an even total argument count the last
+  argument is a clobber list. Operands are numbered outputs first, then inputs;
+  read-write `+` outputs load their initial value and all outputs are stored
+  back, with the expression yielding the first output.
 
-The template, constraints and clobber list must be string literals; output
-pointers must be non-void and the input must have the pointers' element type.
-Every output constraint must start with `=` or `+`. The compiler does not parse or
-validate target constraint letters, clobber names, template operand syntax or
-memory effects, and it does not add missing clobbers. Review every `asm` call
-against the target compiler manual (for example the GCC extended-asm operand
-and clobber rules).
+The template, constraints and clobber list must be string literals. Fennec
+checks the operand shape; rejects empty constraints, whitespace/control
+characters and empty comma alternatives; requires a constraint character after
+optional modifiers (`& % ? ! # *`); requires clobber names to be non-empty
+comma-separated ASCII identifiers; rejects bare trailing `%`; and checks that
+numeric `%N` template references are smaller than the operand count (`%%` is a
+literal percent). C escape sequences in the template are decoded before the
+numeric `%N` scan and decoded NUL bytes are rejected; constraints and clobber
+lists must not contain backslash escapes. When a target is known through
+`fennec check --target <name>` or `fennec cross --target <name>`, constraint
+letters are limited to a documented subset: generic `r m o g X i n s p` and
+matching operand digits; `cortex-m3` adds `l h b k I J K L M G j`; `riscv32`
+adds `I J K L A R S Q`. Without a target only the structural checks apply. The
+compiler does not validate constraint modifiers, template instruction syntax,
+memory effects, clobber register names or clobber sufficiency, and it does not
+add missing clobbers. Review every `asm` call against the target compiler
+manual (for example the GCC extended-asm operand and clobber rules).
 
 `unsafe` does not disable the normal checks on Fennec operations; it permits
 the raw operations above. Once a raw pointer is used, the programmer is
@@ -292,8 +305,12 @@ Strict rules for inline assembly remain:
   emit a hardware memory barrier. `atomic_fence()` emits
   `__atomic_thread_fence(__ATOMIC_SEQ_CST)`, whose hardware lowering depends on
   the target and compiler;
-- constraints, template syntax, ABI and interrupt context are the programmer's
-  responsibility and must be reviewed against the target compiler manual.
+- target constraint letters are only checked against the bounded
+  `cortex-m3`/`riscv32` profiles when a target is selected; template
+  instruction syntax, modifiers, memory effects, clobber correctness, ABI and
+  interrupt context remain the programmer's responsibility and must be
+  reviewed against the target compiler manual even when Fennec accepts the
+  operand shape.
 
 ## 6. Minimal, freestanding and library output
 
@@ -488,6 +505,26 @@ behavior measured on hardware, watchdog supervision, secure boot/signature
 validation and a trusted rollback policy outside the updater. Linux CI runs
 both hosts under ASan/UBSan.
 
+`examples/cortex_m_ota/` ties these pieces together as an external Cortex-M3
+QEMU project built from one generated kernel library. `secure_ota.fncx` imports
+`lib.isotp`, `lib.ota_ed25519` and `examples/ota_updater/updater.fncx`;
+`secure_ota_verify` runs Ed25519 policy verification with required signatures,
+`secure_ota_link_send` drives a classic-CAN or CAN FD ISO-TP transfer with
+receiver flow control, and `secure_ota_collect` decodes COBS/SLIP framing
+through `FramingStream` into the streaming updater while staging only the
+accepted payload. Collection succeeds only after a properly terminated frame
+and complete payload, and rejects extra bytes after that frame or a missing
+final delimiter. The project's C host provides its own BSP/startup/linker, a
+two-bank NOR flash model and fixed test signature fixtures, then exercises
+signed classic-CAN and CAN FD transfers, tampered/wrong-key/unsigned and
+malformed policy header/key rejection, framing truncation and trailing-data
+rejection, OtaAB/OtaBoot byte-level power-loss cuts, trial rollback,
+rollback-floor enforcement and fail-closed behavior on a corrupted confirmed
+image (437 checks under QEMU). It is an integration reference only: the fixture
+keys are test data, the flash model is RAM, and neither the component nor the
+host implements secure boot, protected trust anchors, key rotation, a real
+flash driver or hardware brown-out qualification.
+
 `lib/isotp.fncx` implements ISO 15765-2 transmit, flow-control and receive
 state machines for classic 8-byte CAN and CAN FD frames. `isotp_tx_new` accepts
 classic lengths 1..4095 with 8-byte frames; `isotp_tx_new_fd` accepts DLC
@@ -609,11 +646,13 @@ contract.
   `tests/runtime_safety`, `tests/arch_arm`, `tests/arch_rv32`,
   `tests/asm_external`, `tests/minimal`, `tests/kernel`,
   `tests/kernel_negative`) and add tests for every new parser or boundary.
-  Build and run the external `examples/cortex_m_app/` Makefile project as a
-  reference integration: it supplies its own startup, linker and BSP, includes
-  two generated headers in one C translation unit and runs generated gateway
-  and updater libraries under QEMU. For `.S` files, also review the assembly
-  source and target ABI by hand.
+  Build and run the external `examples/cortex_m_app/` and
+  `examples/cortex_m_ota/` Makefile projects as reference integrations: both
+  supply their own startup, linker and BSP and run generated kernel libraries
+  under QEMU; `cortex_m_app` includes two generated headers in one translation
+  unit, while `cortex_m_ota` exercises signed OTA over ISO-TP and boot
+  rollback. For `.S` files, also review the assembly source and target ABI by
+  hand.
 7. For bare-metal builds, verify `-nostdlib` and the link map: unresolved
    symbols should be only intended `extern` functions, target support and
    compiler runtime (`libgcc`). Check stack usage, interrupt safety and that
@@ -638,10 +677,13 @@ contract.
   platform C ABI (`__atomic_*`, extended asm, attributes, statement
   expressions, overflow builtins); there is no MSVC backend, formal proof or
   verified compiler.
-- `asm` currently supports at most two outputs and one input operand; constraints
-  and clobber names are opaque strings not validated by Fennec. Atomic
-  operations require target/compiler support, and the `riscv32` target is
-  compiled with `-march=rv32i` (no A extension) by default.
+- `asm` currently supports at most two outputs and four inputs. Operand,
+  constraint and clobber syntax is validated, template C escapes are decoded
+  for `%N` checks, and `fennec check --target` / `fennec cross` apply bounded
+  `cortex-m3`/`riscv32` constraint allowlists; template instruction syntax,
+  modifiers, memory effects and clobber correctness are not validated by
+  Fennec. Atomic operations require target/compiler support, and the `riscv32`
+  target is compiled with `-march=rv32i` (no A extension) by default.
 - `section`/`interrupt` attributes are passed to the C compiler; interrupt ABI,
   vector tables and linker placement are not validated by Fennec.
 - No thread safety, signal safety or sandboxing is provided beyond the

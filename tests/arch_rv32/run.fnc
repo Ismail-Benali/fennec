@@ -16,11 +16,21 @@ func on_panic(string msg, i32 line) |>
     fennec_target_exit(1)
 <|
 
+func sum3(i32 a, i32 b, i32 c) -> i32 |>
+    let result: i32 = 0
+    unsafe |>
+        result = asm("add %0, %1, %2; add %0, %0, %3",
+                     "=&r", &result, "r", a, "r", b, "r", c)
+    <|
+    return result
+<|
+
 func main() |>
     set_output(out)
     set_panic_hook(on_panic)
     rv_nop()
     rv_fence()
     rv_nop()
+    print("arch_rv32 sum=%d\n", sum3(10, 20, 30))
     print("arch_rv32 ok\n")
 <|

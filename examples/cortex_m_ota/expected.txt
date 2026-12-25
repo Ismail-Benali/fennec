@@ -1,0 +1,21 @@
+cortex_m_ota secure bsp
+transport classic ok=1 wire=142 msgs=4 frames=23 fc=8 ends=1 stored=124 flags=5
+verify ok=1 ver=5 floor=4 fwlen=24 fwcrc=3920825651
+transport fd ok=1 wire=141 msgs=2 frames=3 fc=1 ends=1 stored=124 match=1
+negative collect config=1 framing=1
+negative tampered=1 err=14 wrong_key=1 err=13 unsigned=1 err=12
+negative policy flags_req=1 flags_forb=1 hw=1 keylen=1 trunc=1
+factory_boot ok=1 event=0 slot=0 active=0 state=0 ver=3 floor=2 mask=1 trial=0
+powerloss begin_cuts points=61 safe=61
+powerloss bank_cuts points=37 safe=37
+trial_boot ok=1 event=2 slot=1 active=1 state=3 ver=5 floor=2 mask=3 trial=1
+powerloss trial_meta_cuts points=61 old=60 new=1
+powerloss partial_marker ok=1 event=3 slot=0 ver=3 mask=1 trial=0
+powerloss rollback_cuts points=61 safe=61
+powerloss bad_trial ok=1 event=4 slot=0 ver=3 mask=1 trial=0
+powerloss confirm_cuts points=61 rolled_back=60 confirmed=1
+confirmed_boot ok=1 event=0 slot=1 active=1 state=0 ver=5 floor=4 mask=3 trial=0
+anti_rollback blocked=1 err=6 active=1 floor=4
+corrupt_confirmed fail_closed=1 event=5 slot=-1
+cortex_m_ota checks=437 failures=0
+done

@@ -16,6 +16,15 @@ func on_panic(string msg, i32 line) |>
     fennec_target_exit(1)
 <|
 
+func sum3(i32 a, i32 b, i32 c) -> i32 |>
+    let result: i32 = 0
+    unsafe |>
+        result = asm("mov %0, %1; add %0, %2; add %0, %3",
+                     "=&l", &result, "l", a, "l", b, "l", c, "cc")
+    <|
+    return result
+<|
+
 func main() |>
     set_output(out)
     set_panic_hook(on_panic)
@@ -23,5 +32,6 @@ func main() |>
     arm_nop()
     arm_enable_interrupts()
     arm_nop()
+    print("arch_arm sum=%d\n", sum3(1, 2, 3))
     print("arch_arm ok\n")
 <|

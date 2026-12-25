@@ -477,32 +477,59 @@ compile to GCC/Clang `__atomic_*` builtins with `__ATOMIC_SEQ_CST`; no
 `<stdatomic.h>` types are required. The compiler does not add synchronization
 around other runtime state or prove user-level lock-freedom.
 
-`asm` accepts a template string literal and an optional clobber list, one
-output/input operand pair, or two output operands plus one input:
+`asm` accepts a template string literal and optionally a clobber list and
+ordered `(constraint, operand)` pairs:
 
 ```
 asm("nop")                                                   // void
 asm("nop", "cc, memory")                                     // void, clobber list
-asm("mov %1, %0", "=r", &out, "r", value)                    // returns out's value
+asm("mov $1, %0", "=r", &out)                                // one output, returns out's value
+asm("mov %1, %0", "=r", &out, "r", value)                    // one output, one input
 asm("mov %1, %0", "=r", &out, "r", value, "cc")              // with clobbers
+asm("mov $2, %0", "=r", &out, "cc")                          // one output and clobbers
 asm("mov %2, %0; mov %2, %1", "=r", &a, "=r", &b, "r", value) // two outputs
 asm("mov %2, %0; mov %2, %1", "=r", &a, "=r", &b, "r", value, "cc")
+asm("mov %1, %0; add %2, %0; add %3, %0",
+    "=&r", &out, "r", a, "r", b, "r", c, "cc")               // one output, three inputs
 ```
 
-The 5- and 6-argument forms require argument 0 (template), argument 1 (output
-constraint), argument 3 (input constraint) and, for 6 arguments, argument 5
-(clobber list) to be string literals. The 7- and 8-argument forms add a second
-output pair: arguments 3 and 4 are its constraint and pointer, arguments 5 and
-6 are the input constraint and value, and for 8 arguments argument 7 is the
-clobber list. Every output constraint must start with `=` or `+`; output
-pointers must be non-void `ptr<T>` values and the input must have type `T` (the
-two output pointers must share the same element type). The generated sequence
-loads the initial output value(s), runs GNU extended asm with `%0` as the first
-output (and, in the 7/8-argument form, `%1` as the second output and `%2` as the
-input), stores the output(s) back through the pointer(s), and yields the first
-output value. Clobber strings are comma-separated names such as
-`"cc, memory"`. Constraints, clobbers, template syntax and target operand rules
-are the caller's responsibility and are not validated by Fennec.
+Forms are `asm(template)`, `asm(template, clobbers)`, and operand forms
+`asm(template, constraint1, operand1, constraint2, operand2, ... [, clobbers])`.
+Argument 0 must be a string literal. In operand forms the arguments after the
+template are operand pairs and, when the total argument count is even, a final
+clobber string literal. Constraints are string literals: an output constraint
+starts with `=` or `+`, and an input constraint must not. At least one output
+is required, outputs must precede inputs, and there may be at most two outputs
+and at most four inputs. Output operands must be non-void raw pointers with the
+same element type `T`; every input value must have type `T`. Output-only forms
+such as `asm(template, out_constraint, out_ptr [, clobbers])` are accepted.
+
+Operands are numbered outputs first, then inputs, in source order (`%0` is the
+first output, `%1` the second output or first input as applicable). The
+generated sequence loads the initial output value(s), runs GNU extended asm,
+stores the output(s) back through the pointer(s), and yields the first output.
+Clobber lists are optional non-empty comma-separated ASCII identifiers such as
+`"cc, memory"`.
+
+The compiler validates the operand structure and basic syntax: constraints
+must be non-empty without whitespace or control characters, must not contain
+empty comma alternatives, must not contain backslash escapes, and must include
+a constraint character after optional modifiers (`& % ? ! # *`); clobber lists
+must consist of non-empty comma-separated ASCII identifier names and must not
+contain backslash escapes; numeric template references `%N` must be less than
+the number of supplied operands and a bare trailing `%` is rejected (`%%` is
+the literal percent escape). C escape sequences in the template are decoded
+before the `%N` check and decoded NUL bytes are rejected.
+
+When a target is known through `fennec check --target <name>` or
+`fennec cross --target <name>`, constraint alternatives are limited to a
+documented subset: generic `r`, `m`, `o`, `g`, `X`, `i`, `n`, `s`, `p` and
+matching operand digits; `cortex-m3` also allows `l`, `h`, `b`, `k`, `I`, `J`,
+`K`, `L`, `M`, `G`, `j`; `riscv32` also allows `I`, `J`, `K`, `L`, `A`, `R`,
+`S`, `Q`. Without a target only the structural checks apply. Constraint
+modifiers, template instruction syntax, memory effects, clobber register names
+and required clobbers are still the caller's and toolchain's responsibility
+and are not validated by Fennec.
 
 ### 6.15 Safe references and borrow checking
 
@@ -792,10 +819,11 @@ attributes can be used in kernel libraries. Atomics and `asm` still require
 
 ### 12.2 Check command
 
-`fennec check file.fnc [more.fnc ...]` parses and type-checks each input as a
-separate program without generating C. It reports `fennec: check ok (N files)`
-on success and uses the normal diagnostic format and non-zero exit status on
-failure.
+`fennec check [--target <cortex-m3|riscv32>] file.fnc [more.fnc ...]` parses
+and type-checks each input as a separate program without generating C.
+`--target` enables the target's inline-asm constraint allowlist. It reports
+`fennec: check ok (N files)` on success and uses the normal diagnostic format
+and non-zero exit status on failure.
 
 ### 12.3 Generated-C quality checks
 
@@ -814,6 +842,12 @@ libraries from `examples/modbus_gateway/gateway.fncx` and
 `examples/ota_updater/updater.fncx`, supplies its own BSP, startup file,
 linker script and `Makefile`, includes both generated headers in one C
 translation unit and runs the resulting image under QEMU.
+`examples/cortex_m_ota/` likewise builds one kernel library from
+`secure_ota.fncx` (ISO-TP, COBS/SLIP framing, streaming updater, Ed25519 OTA
+policy verification and OtaAB/OtaBoot helpers) and runs its own BSP/QEMU image
+covering signed classic-CAN and CAN FD transfers, rollback and power-loss cuts.
+Both projects are integration evidence on QEMU, not language or target
+correctness guarantees beyond the tested paths.
 
 ## 13. Cross-compilation targets
 
@@ -838,6 +872,9 @@ Defined targets:
 - `riscv32`: RV32I via `riscv64-unknown-elf-gcc -march=rv32i -mabi=ilp32`;
   entry at 0x80000000, NS16550 UART at 0x10000000 and SiFive test finisher at
   0x100000 (QEMU `virt`, `-bios none`).
+
+`fennec cross` applies the selected target's inline-asm constraint allowlist
+during semantic checking, as described in section 6.14.
 
 `--cc <compiler>` overrides the compiler selected for the target. Atomic
 builtins are emitted as GNU `__atomic_*` operations and require the target

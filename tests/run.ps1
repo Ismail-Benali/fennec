@@ -1267,6 +1267,84 @@ if (-not (Get-Command arm-none-eabi-gcc -ErrorAction SilentlyContinue)) {
     }
 }
 
+# External Cortex-M3 secure OTA project: signed Ed25519 OTA policy over
+# ISO-TP + COBS/SLIP + streaming updater, with OtaAB/OtaBoot power-loss
+# byte cuts, trial rollback and rollback-floor enforcement under QEMU.
+if (-not (Get-Command arm-none-eabi-gcc -ErrorAction SilentlyContinue)) {
+    Write-Host "skip cortex_m_ota (arm-none-eabi-gcc not found)"
+} elseif (-not (Get-Command qemu-system-arm -ErrorAction SilentlyContinue)) {
+    Write-Host "skip cortex_m_ota (qemu-system-arm not found)"
+} else {
+    $cotasrc = Join-Path $proj "examples/cortex_m_ota"
+    $cotadir = Join-Path $build "cortex_m_ota"
+    New-Item -ItemType Directory -Path $cotadir -Force | Out-Null
+    $cotalib = Join-Path $cotadir "secure_ota.a"
+    Push-Location $proj
+    $cotalog = & $fennec lib examples/cortex_m_ota/secure_ota.fncx -o $cotalib --kernel 2>&1
+    $cotaret = $LASTEXITCODE
+    Pop-Location
+    if ($cotaret -ne 0) {
+        Write-Host "FAIL cortex_m_ota (fennec lib): $cotalog"
+        $fail++
+    } else {
+        $cotalog = ""
+        $cotaok = $true
+        $cotaflags = @(
+            "-std=c11", "-O2", "-ffreestanding", "-Wall", "-Wextra", "-Werror",
+            "-Wshadow", "-Wconversion", "-Wsign-conversion", "-Wstrict-prototypes",
+            "-Wmissing-prototypes", "-mthumb", "-mcpu=cortex-m3",
+            "-ffunction-sections", "-fdata-sections",
+            ("-I" + $cotadir),
+            ("-I" + (Join-Path $cotasrc "include")),
+            ("-I" + (Join-Path $cotasrc "bsp"))
+        )
+        $cotasrcs = @(
+            @{ src = (Join-Path $cotasrc "main.c"); obj = (Join-Path $cotadir "main.o") },
+            @{ src = (Join-Path $cotadir "secure_ota.c"); obj = (Join-Path $cotadir "secure_ota.o") },
+            @{ src = (Join-Path $cotasrc "bsp/bsp.c"); obj = (Join-Path $cotadir "bsp.o") },
+            @{ src = (Join-Path $cotasrc "bsp/startup.S"); obj = (Join-Path $cotadir "startup.o") }
+        )
+        $cotaobjs = @()
+        foreach ($item in $cotasrcs) {
+            $cotalog = & arm-none-eabi-gcc @cotaflags -c $item.src -o $item.obj 2>&1
+            if ($LASTEXITCODE -ne 0 -or $cotalog) {
+                Write-Host "FAIL cortex_m_ota (compile $($item.src)): $cotalog"
+                $cotaok = $false
+                break
+            }
+            $cotaobjs += $item.obj
+        }
+        $cotaelf = Join-Path $cotadir "app.elf"
+        if ($cotaok) {
+            $cotalog = & arm-none-eabi-gcc @cotaflags @cotaobjs -nostdlib "-Wl,--gc-sections" "-Wl,--no-warn-rwx-segments" ("-Wl,-T," + (Join-Path $cotasrc "bsp/linker.ld")) "-lgcc" -o $cotaelf 2>&1
+            if ($LASTEXITCODE -ne 0 -or $cotalog) {
+                Write-Host "FAIL cortex_m_ota (link): $cotalog"
+                $cotaok = $false
+            }
+        }
+        if ($cotaok) {
+            $cotaqargs = @("-M", "lm3s6965evb", "-display", "none", "-serial", "stdio", "-monitor", "none", "-semihosting-config", "enable=on,target=native", "-kernel", $cotaelf)
+            $actual = Normalize (& qemu-system-arm @cotaqargs 2>&1 | Out-String)
+            $qexit = $LASTEXITCODE
+            $expected = Normalize (Get-Content -LiteralPath (Join-Path $cotasrc "expected.txt") -Raw)
+            if ($qexit -ne 0) {
+                Write-Host "FAIL cortex_m_ota (qemu exit $qexit)"
+                $fail++
+            } elseif ($actual -ne $expected) {
+                Write-Host "FAIL cortex_m_ota (output mismatch)"
+                Write-Host "  expected: '$expected'"
+                Write-Host "  actual:   '$actual'"
+                $fail++
+            } else {
+                Write-Host "ok   cortex_m_ota"
+                $pass++
+            }
+        } else {
+            $fail++
+        }
+    }
+}
+
 # Generated kernel C quality gate: deterministic output, #line mappings,
 # strict warnings and ASan/UBSan compilation.
 $qualityFiles = @(
@@ -1276,7 +1354,8 @@ $qualityFiles = @(
     "lib/ed25519.fncx", "lib/ota_ed25519.fncx", "tests/kernel/atomics.fncx",
     "examples/industrial_bridge/bridge.fncx",
     "examples/modbus_gateway/gateway.fncx",
-    "examples/ota_updater/updater.fncx"
+    "examples/ota_updater/updater.fncx",
+    "examples/cortex_m_ota/secure_ota.fncx"
 )
 $qoutbase = Join-Path $build "c_quality"
 New-Item -ItemType Directory -Path $qoutbase -Force | Out-Null
@@ -1297,6 +1376,47 @@ foreach ($qrel in $qualityFiles) {
     }
 }
 Pop-Location
+
+$targetChecks = @(
+    @{ Name = "asm_target_arm_ok"; Target = "cortex-m3"; Source = "tests/targets/asm_target_arm_ok.fnc"; Reject = $false },
+    @{ Name = "asm_target_arm_bad"; Target = "cortex-m3"; Source = "tests/targets/asm_target_arm_bad.fnc"; Reject = $true },
+    @{ Name = "asm_target_rv32_ok"; Target = "riscv32"; Source = "tests/targets/asm_target_rv32_ok.fnc"; Reject = $false },
+    @{ Name = "asm_target_rv32_bad"; Target = "riscv32"; Source = "tests/targets/asm_target_rv32_bad.fnc"; Reject = $true }
+)
+foreach ($tc in $targetChecks) {
+    $tcsrc = Join-Path $proj $tc.Source
+    $prevPref = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    if ($tc.Reject) {
+        & $fennec check --target $tc.Target $tcsrc 2>$null | Out-Null
+        $tccode = $LASTEXITCODE
+        $tcout = ""
+    } else {
+        $tcout = & $fennec check --target $tc.Target $tcsrc 2>&1 | Out-String
+        $tccode = $LASTEXITCODE
+    }
+    $ErrorActionPreference = $prevPref
+    if (($tc.Reject -and $tccode -eq 0) -or (-not $tc.Reject -and $tccode -ne 0)) {
+        Write-Host "FAIL $($tc.Name): $tcout"
+        $fail++
+    } else {
+        Write-Host "ok   $($tc.Name)"
+        $pass++
+    }
+}
+
+$prevPref = $ErrorActionPreference
+$ErrorActionPreference = "Continue"
+$crossRejectOut = & $fennec cross (Join-Path $proj "tests/targets/asm_target_rv32_bad.fnc") --target riscv32 -o (Join-Path $build "asm_target_reject.elf") 2>&1 | Out-String
+$crossRejectCode = $LASTEXITCODE
+$ErrorActionPreference = $prevPref
+if ($crossRejectCode -ne 0 -and $crossRejectOut -match "not allowed for target 'riscv32'") {
+    Write-Host "ok   asm_target_cross_reject"
+    $pass++
+} else {
+    Write-Host "FAIL asm_target_cross_reject: $crossRejectOut"
+    $fail++
+}
 
 Write-Host ""
 Write-Host "$pass passed, $fail failed"

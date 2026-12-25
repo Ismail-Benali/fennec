@@ -53,10 +53,12 @@ Or let Fennec compile the generated C and run the result in one step:
 fennec run program.fnc             # compiles and runs
 fennec run program.fnc arg1 arg2   # extra arguments go to the program
 fennec check program.fnc           # parse and type-check only (no C output)
+fennec check --target cortex-m3 program.fnc
 ```
 
 `fennec check` accepts several files and checks each input as its own program;
-it is useful in editor tasks and pre-commit hooks. For editor support, open
+`--target <cortex-m3|riscv32>` additionally applies that target's inline-asm
+constraint checks. It is useful in editor tasks and pre-commit hooks. For editor support, open
 `editors/vscode/` as a VS Code extension folder (or copy it into your VS Code
 extensions directory); it contributes syntax highlighting for `.fnc` and
 `.fncx`, bracket/indent rules and snippets. The extension has no language
@@ -713,6 +715,32 @@ On Windows pass `FENNEC=../../fennec.exe` if the compiler binary has that name.
 This is an external BSP and linker proof on `lm3s6965evb`, not a vendor board
 port or a claim that the generated C is correct for every Cortex-M device.
 
+### Secure OTA on Cortex-M3
+
+`examples/cortex_m_ota/` is a second external Cortex-M3 QEMU project built
+around one generated kernel library, `secure_ota.fncx`. The component imports
+`lib.isotp`, `lib.ota_ed25519` and `examples/ota_updater/updater.fncx`, so one
+generated `secure_ota.c`/`.h`/`.a` contains ISO-TP, COBS/SLIP framing, streaming
+OTA update, Ed25519 policy verification, OtaAB staging and `OtaBoot` decisions
+without duplicate-symbol conflicts. Its C host owns the UART/QEMU test logic, a
+dual-bank NOR flash model and RFC 8032 signature fixtures. The QEMU program
+transfers a signed policy over classic 8-byte CAN with COBS and over CAN FD
+with SLIP, rejects tampered, wrong-key and unsigned-required images, malformed
+policy flags/hardware/key lengths, and unterminated, truncated or trailing-edge
+framing data, then drives OtaAB/OtaBoot through byte-level power-loss cuts for
+begin, bank programming, trial metadata, rollback and confirmation, plus a
+corrupted trial image, an anti-rollback rejection and a corrupted confirmed
+image fail-closed. It reports 437 checks.
+
+```bash
+make -C examples/cortex_m_ota FENNEC=../../fennec all
+make -C examples/cortex_m_ota FENNEC=../../fennec run
+```
+
+This project proves the generated component and boot decisions on QEMU; it is
+still not a secure boot implementation, flash driver, production bootloader or
+hardware power-loss qualification.
+
 Run both test suites with one command (Windows, PowerShell):
 
 ```bash
@@ -1116,26 +1144,54 @@ The builtins are `atomic_load(p)`, `atomic_store(p, v)`, `atomic_xchg(p, v)`,
 add/sub/bitwise forms require an integer target. No C11 `<stdatomic.h>` type is
 required in Fennec source.
 
-`asm` takes a template string literal and, optionally, clobber constraints and
-one output/input operand pair or two output operands plus one input:
+`asm` takes a template string literal and optional clobbers plus ordered
+`(constraint, operand)` pairs with up to two outputs and four inputs:
 
 ```fennec
 unsafe |>
+    let out: i32 = 0
     let r: i32 = asm("mov %1, %0", "=r", &out, "r", value, "cc, memory")
+    let k: i32 = asm("mov $7, %0", "=r", &out, "cc")
     let a: i32 = 10
     let b: i32 = 20
+    let c: i32 = 30
     let first: i32 = asm("mov %2, %0; mov %2, %1", "=r", &a, "=r", &b, "r", value)
+    let sum: i32 = asm("mov %1, %0; add %2, %0; add %3, %0",
+                       "=&r", &out, "r", a, "r", b, "r", c, "cc")
 <|
 ```
 
-Forms are `asm(template)`, `asm(template, clobbers)`,
-`asm(template, out_constraint, out_ptr, in_constraint, in_value [, clobbers])`,
-and the 7/8-argument two-output form
-`asm(template, out1_constraint, out1_ptr, out2_constraint, out2_ptr,
-in_constraint, in_value [, clobbers])`. Output constraints start with `=` or
-`+`; outputs are non-void raw pointers of the same type, `%0`/`%1` name the
-outputs, `%2` names the input, and the two-output form yields the first output.
-Clobber strings are comma-separated names such as `"cc, memory"`.
+Forms are `asm(template)`, `asm(template, clobbers)`, and
+`asm(template, constraint1, operand1, constraint2, operand2, ... [, clobbers])`.
+Each constraint is a string literal: output constraints start with `=` or `+`
+and inputs do not; outputs come first, at least one output is required, and
+there are at most two outputs and four inputs. Output operands are non-void raw
+pointers of one shared element type `T`, and every input value has type `T`.
+Trailing clobbers are present when the argument count is even. Operands are
+numbered outputs first and then inputs in source order, and the expression
+yields the first output. `+` read-write outputs receive their initial value from
+the pointer and store the updated value back.
+
+Fennec validates the operand structure, basic constraint syntax (no whitespace,
+empty alternatives, or missing constraint characters), clobber names
+(comma-separated ASCII identifiers), and numeric template references (`%N`
+must name a supplied operand; `%%` is a literal percent). Before numeric
+template references are checked, C escape sequences in the template are
+decoded (so an escaped `%` cannot hide an operand reference) and NUL bytes in
+the decoded template are rejected. Constraint strings and clobber lists must
+not contain backslash escapes. When a target is known through
+`fennec check --target <name>` or `fennec cross --target <name>`, each
+constraint alternative is also restricted to a documented subset:
+
+- generic constraints for both targets: `r`, `m`, `o`, `g`, `X`, `i`, `n`, `s`,
+  `p`, and matching constraint digits for supplied operands;
+- `cortex-m3`: generic plus `l`, `h`, `b`, `k`, `I`, `J`, `K`, `L`, `M`, `G`, `j`;
+- `riscv32`: generic plus `I`, `J`, `K`, `L`, `A`, `R`, `S`, `Q`.
+
+Without a target only the basic structural checks apply. Constraint
+modifiers, template instruction syntax, memory effects and required clobbers
+remain the caller's and toolchain's responsibility; Fennec never infers
+clobbers or validates clobber register names.
 
 `atomic_fence()` uses `__atomic_thread_fence(__ATOMIC_SEQ_CST)`; whether that
 lowers to a hardware barrier instruction depends on the target and compiler.
@@ -1178,7 +1234,8 @@ target startup/support files and the `.S` file using the target toolchain.
 QEMU. `tests/arch_arm/` and `tests/arch_rv32/` execute the non-blocking wrappers
 and compile-only-test `wfi`, because executing `wfi` without a wake source hangs.
 Direct inline `asm` remains the last resort for small target-specific
-sequences; clobber strings and constraints are never inferred by Fennec.
+sequences; Fennec checks operand shape and basic syntax but never infers
+constraints or clobbers.
 
 Function attributes are placed before `func`:
 
@@ -1353,6 +1410,7 @@ emits C from the already-checked AST.
 | `examples/modbus_gateway/` | Kernel-profile single-slave RS-485 Modbus RTU <-> Modbus TCP gateway state machine |
 | `examples/ota_updater/` | Kernel-profile streaming FOTA upload with incremental CRC-32, framing integration, policy checks, A/B staging and central boot decision helper |
 | `examples/cortex_m_app/` | External Cortex-M3 QEMU project with its own BSP, startup, linker and generated kernel libraries |
+| `examples/cortex_m_ota/` | External Cortex-M3 QEMU secure-OTA project: signed policy over ISO-TP/COBS/SLIP, OtaAB/OtaBoot power-loss cuts and rollback |
 | `test.fnc`, `examples/` | Sample programs |
 | `targets/` | Bare-metal startup, linker scripts and UART/exit support per target |
 | `tests/cases/` | Golden tests (compile + run + compare output) |
@@ -1447,8 +1505,10 @@ Fennec is an early but usable language. Implemented and tested:
   validation, C host and deterministic fuzz coverage
 - allocation-free CRC helper module `lib/crc.fncx` (CRC-8/SMBUS,
   CRC-16/CCITT-FALSE and CRC-32/ISO-HDLC) with known-vector host tests
-- two-output `asm` forms (7 arguments without clobbers, 8 with clobbers) in
-  addition to the no-operand, clobbers-only and one-output forms
+- `asm` operand forms with up to two outputs and four inputs, read-write `+`
+  outputs, optional clobbers, C-escape-aware template and constraint
+  validation, and bounded `cortex-m3`/`riscv32` constraint profiles for
+  `fennec check --target` and `fennec cross`
 - reference OTA/config TLV component `lib/ota.fncx`: allocation-free manifest
   and TLV parse/validate/find/build with CRC-32, plus a deterministic fuzzer
 - reference COBS/SLIP framing component `lib/framing.fncx` and Modbus TCP
@@ -1484,6 +1544,10 @@ Fennec is an early but usable language. Implemented and tested:
 - external Cortex-M3 integration project (`examples/cortex_m_app/`) with its
   own BSP, startup and linker, built against generated gateway/updater kernel
   libraries and executed under QEMU
+- external Cortex-M3 secure-OTA project (`examples/cortex_m_ota/`) generating
+  one kernel library for Ed25519-signed policy verification over classic CAN
+  COBS and CAN FD SLIP ISO-TP, OtaAB staging, trial/confirm/rollback boot
+  decisions and byte-level power-loss cuts under QEMU
 - generated-C quality gate (`tools/fennec_tools.py c-quality`) checking
   deterministic kernel C/header output, `#line` mappings, strict host
   compilation and ASan/UBSan compilation
@@ -1496,21 +1560,24 @@ Test suites: `tests/run.ps1` (golden outputs, the static-library link test,
 deterministic fuzz tests, bare-metal QEMU targets when the cross tools are
 installed, 6 minimal freestanding library tests, 9 kernel-profile library tests,
 architecture wrapper and external `.S` QEMU tests, the external
-`cortex_m_app` QEMU project, 12 generated-C quality checks, and the industrial
-bridge, Modbus gateway, Modbus ASCII, OTA updater, ISO-TP, OTA installer and
-OTA-over-ISO-TP tests) and `tests/negative.ps1` (rejected programs, run-time
-checks, kernel-profile rejections and the diagnostic excerpt check), or
-`fennec test`. Current baseline: 112 positive checks, 97 negative checks and
-10 Python tool tests passing. CI also builds and tests with Clang on Linux and
-runs the external Cortex-M3 project through its `Makefile` on Linux.
+`cortex_m_app` and `cortex_m_ota` QEMU projects, 16 generated-C quality checks,
+5 target-aware inline-asm validation checks,
+and the industrial bridge, Modbus gateway, Modbus ASCII, OTA updater, ISO-TP,
+OTA installer and OTA-over-ISO-TP tests) and `tests/negative.ps1` (rejected
+programs, run-time checks, kernel-profile rejections and the diagnostic excerpt
+check), or `fennec test`. Current baseline: 126 positive checks, 110 negative
+checks and 10 Python tool tests passing. CI also builds and tests with Clang on
+Linux and runs both external Cortex-M3 projects through their `Makefile`s on
+Linux.
 
 Still planned:
 
 - richer patterns (struct/array destructuring, nested patterns)
 - a richer standard library (`String`, dynamic arrays and collections beyond
   the current fixed `Buffer`/`Map`/`I64Vec`/`String` modules)
-- target-specific `asm` constraint validation and further operand shapes (the
-  current forms support up to two outputs and one input)
+- broader target-specific `asm` constraint profiles and operand shapes beyond
+  two outputs and four inputs (basic operand, constraint and clobber syntax is
+  validated, and `cortex-m3`/`riscv32` have bounded target checks)
 - a self-hosted compiler: `selfhost/lexer.fnc` (tokens with positions,
   comments, literals, operators) and `selfhost/parser.fnc` (recursive-descent
   parser with error-line reporting) are in place; next come the semantic pass

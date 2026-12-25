@@ -578,6 +578,265 @@ static int is_condition(Type *t) {
     return t && (t->kind == TY_INT || t->kind == TY_FLOAT || t->kind == TY_BOOL);
 }
 
+static const char *asm_target_name = NULL;
+
+static int asm_constraint_modifier(unsigned char c);
+
+void fennec_set_asm_target(const char *target) {
+    asm_target_name = target;
+}
+
+static int asm_target_constraint_char(const char *target, unsigned char c) {
+    if (c == 'r' || c == 'm' || c == 'o' || c == 'g' || c == 'X' ||
+        c == 'i' || c == 'n' || c == 's' || c == 'p')
+        return 1;
+    if (!strcmp(target, "cortex-m3")) {
+        return c == 'l' || c == 'h' || c == 'b' || c == 'k' ||
+               c == 'I' || c == 'J' || c == 'K' || c == 'L' ||
+               c == 'M' || c == 'G' || c == 'j';
+    }
+    if (!strcmp(target, "riscv32")) {
+        return c == 'I' || c == 'J' || c == 'K' || c == 'L' ||
+               c == 'A' || c == 'R' || c == 'S' || c == 'Q';
+    }
+    return 0;
+}
+
+static void asm_check_target_constraint(int line, const char *file, const char *s) {
+    if (!asm_target_name) return;
+    size_t i = 0;
+    int alt = 0;
+    while (s[i]) {
+        if (alt == 0 && (s[i] == '=' || s[i] == '+')) i++;
+        while (s[i] && asm_constraint_modifier((unsigned char)s[i])) i++;
+        if (!s[i] || s[i] == ',')
+            fennec_error(line, 1, file,
+                         "asm() constraint must include a constraint letter");
+        while (s[i] && s[i] != ',') {
+            unsigned char c = (unsigned char)s[i];
+            int ok = asm_target_constraint_char(asm_target_name, c);
+            if (!ok && c >= '0' && c < '0' + FENNEC_ASM_MAX_OPERANDS)
+                ok = 1; /* matching constraint digit */
+            if (!ok)
+                fennec_error(line, 1, file,
+                             "asm() constraint '%c' is not allowed for target '%s'",
+                             (int)c, asm_target_name);
+            i++;
+        }
+        if (s[i] == ',') {
+            i++;
+            alt++;
+        }
+    }
+}
+
+static int asm_ascii_alpha(unsigned char c) {
+    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
+}
+
+static int asm_ascii_digit(unsigned char c) {
+    return c >= '0' && c <= '9';
+}
+
+static int asm_hex_value(unsigned char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+static char *asm_decode_string(const char *s, size_t *out_len) {
+    size_t n = strlen(s);
+    char *out = (char *)xmalloc(n + 1);
+    size_t w = 0;
+    for (size_t i = 0; i < n; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (c != '\\') {
+            out[w++] = (char)c;
+            continue;
+        }
+        i++;
+        if (i >= n) {
+            out[w++] = '\\';
+            break;
+        }
+        c = (unsigned char)s[i];
+        switch (c) {
+            case '\n': break; /* line splice */
+            case '\r':
+                if (i + 1 < n && s[i + 1] == '\n') i++;
+                break;
+            case '\\': out[w++] = '\\'; break;
+            case '\'': out[w++] = '\''; break;
+            case '"':  out[w++] = '"'; break;
+            case '?':  out[w++] = '?'; break;
+            case 'a':  out[w++] = '\a'; break;
+            case 'b':  out[w++] = '\b'; break;
+            case 'f':  out[w++] = '\f'; break;
+            case 'n':  out[w++] = '\n'; break;
+            case 'r':  out[w++] = '\r'; break;
+            case 't':  out[w++] = '\t'; break;
+            case 'v':  out[w++] = '\v'; break;
+            case 'x': {
+                unsigned int v = 0;
+                size_t start = i;
+                while (i + 1 < n) {
+                    int d = asm_hex_value((unsigned char)s[i + 1]);
+                    if (d < 0) break;
+                    i++;
+                    v = (v << 4) | (unsigned int)d;
+                }
+                if (i == start) out[w++] = 'x';
+                else out[w++] = (char)(v & 0xffu);
+                break;
+            }
+            case 'u':
+            case 'U': {
+                size_t want = (c == 'u') ? 4 : 8;
+                size_t start = i;
+                unsigned long cp = 0;
+                int ok = 1;
+                for (size_t k = 0; k < want; k++) {
+                    if (i + 1 >= n) { ok = 0; break; }
+                    int d = asm_hex_value((unsigned char)s[i + 1]);
+                    if (d < 0) { ok = 0; break; }
+                    i++;
+                    cp = (cp << 4) | (unsigned long)d;
+                }
+                if (!ok) {
+                    i = start;
+                    out[w++] = (char)c;
+                } else if (cp < 0x80) {
+                    out[w++] = (char)cp;
+                } else {
+                    out[w++] = (char)0x80;
+                }
+                break;
+            }
+            default:
+                if (c >= '0' && c <= '7') {
+                    unsigned int v = c - '0';
+                    for (int k = 0; k < 2 && i + 1 < n; k++) {
+                        unsigned char d = (unsigned char)s[i + 1];
+                        if (d < '0' || d > '7') break;
+                        i++;
+                        v = (v << 3) | (unsigned int)(d - '0');
+                    }
+                    out[w++] = (char)(v & 0xffu);
+                } else {
+                    out[w++] = (char)c;
+                }
+                break;
+        }
+    }
+    out[w] = '\0';
+    *out_len = w;
+    return out;
+}
+
+static int asm_clobber_char(unsigned char c) {
+    return asm_ascii_alpha(c) || asm_ascii_digit(c) || c == '_';
+}
+
+static int asm_constraint_modifier(unsigned char c) {
+    return c == '&' || c == '%' || c == '?' || c == '!' ||
+           c == '#' || c == '*';
+}
+
+static void asm_check_clobbers(int line, const char *file, const char *s) {
+    if (!*s)
+        fennec_error(line, 1, file, "asm() clobber list must not be empty");
+    const char *p = s;
+    for (;;) {
+        while (*p == ' ' || *p == '\t') p++;
+        const char *start = p;
+        while (*p && *p != ',') p++;
+        const char *end = p;
+        while (end > start && (end[-1] == ' ' || end[-1] == '\t')) end--;
+        if (start == end)
+            fennec_error(line, 1, file,
+                         "asm() clobber list contains an empty entry");
+        if (!(asm_ascii_alpha((unsigned char)*start) || *start == '_'))
+            fennec_error(line, 1, file,
+                         "asm() clobber name must start with a letter or '_'");
+        for (const char *q = start + 1; q < end; q++)
+            if (!asm_clobber_char((unsigned char)*q))
+                fennec_error(line, 1, file,
+                             "asm() clobber name contains an invalid character");
+        if (*p == ',') {
+            p++;
+            continue;
+        }
+        break;
+    }
+}
+
+static void asm_check_constraint(int line, const char *file, const char *s,
+                                 int is_output) {
+    if (!*s)
+        fennec_error(line, 1, file, "asm() constraint must not be empty");
+    size_t n = strlen(s);
+    for (size_t i = 0; i < n; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (c == '\\')
+            fennec_error(line, 1, file,
+                         "asm() constraint must not contain escape sequences");
+        if (c <= ' ' || c == 0x7f)
+            fennec_error(line, 1, file,
+                         "asm() constraint contains whitespace or control characters");
+    }
+    if (s[0] == ',' || s[n - 1] == ',' || strstr(s, ",,"))
+        fennec_error(line, 1, file,
+                     "asm() constraint contains an empty alternative");
+    size_t i = 0;
+    if (is_output) {
+        if (s[0] != '=' && s[0] != '+')
+            fennec_error(line, 1, file,
+                         "asm() output constraint must start with '=' or '+'");
+        i = 1;
+    } else if (s[0] == '=' || s[0] == '+') {
+        fennec_error(line, 1, file,
+                     "asm() input constraint must not start with '=' or '+'");
+    }
+    while (s[i] && asm_constraint_modifier((unsigned char)s[i])) i++;
+    if (!s[i] || s[i] == ',')
+        fennec_error(line, 1, file,
+                     "asm() constraint must include a constraint letter");
+    asm_check_target_constraint(line, file, s);
+}
+
+static void asm_check_template(int line, const char *file, const char *s,
+                               int nops) {
+    size_t n = 0;
+    char *decoded = asm_decode_string(s, &n);
+    for (size_t k = 0; k < n; k++) {
+        if ((unsigned char)decoded[k] == 0) {
+            fennec_error(line, 1, file,
+                         "asm() template must not contain a NUL byte");
+        }
+    }
+    for (size_t i = 0; i < n; i++) {
+        if (decoded[i] != '%') continue;
+        i++;
+        if (i >= n)
+            fennec_error(line, 1, file,
+                         "asm() template ends with a bare '%%'");
+        if (decoded[i] == '%') continue;
+        if (!asm_ascii_digit((unsigned char)decoded[i])) continue;
+        long long idx = 0;
+        while (i < n && asm_ascii_digit((unsigned char)decoded[i])) {
+            if (idx < 1000000) idx = idx * 10 + (decoded[i] - '0');
+            i++;
+        }
+        i--;
+        if (idx >= nops)
+            fennec_error(line, 1, file,
+                         "asm() template references operand %%%lld but only %d operand(s) were supplied",
+                         idx, nops);
+    }
+    free(decoded);
+}
+
 static int int_fits_literal(long long val, Type *to) {
     if (to->is_signed) {
         if (to->bits >= 64) return 1;
@@ -1105,54 +1364,91 @@ static Type *check_call(Ctx *c, Expr *e) {
         return e->vtype;
     }
     if (!strcmp(name, "asm")) {
-        if (n != 1 && n != 2 && n != 5 && n != 6 && n != 7 && n != 8)
-            fennec_error(e->line, 1, c->file,
-                         "asm() takes 1, 2, 5, 6, 7 or 8 arguments");
+        if (n < 1)
+            fennec_error(e->line, 1, c->file, "asm() takes at least 1 argument");
         if (c->unsafe_depth == 0)
             fennec_error(e->line, 1, c->file,
                          "'asm' is a raw operation; put it in an 'unsafe' block");
         if (e->u.call.args[0]->kind != EX_STRING)
             fennec_error(e->line, 1, c->file, "asm() expects a template string literal");
-        if (n == 1) { e->vtype = type_void(); return e->vtype; }
+        if (n == 1) {
+            asm_check_template(e->line, c->file, e->u.call.args[0]->u.sval, 0);
+            e->vtype = type_void();
+            return e->vtype;
+        }
         if (e->u.call.args[1]->kind != EX_STRING)
             fennec_error(e->line, 1, c->file,
                          "asm() expects a clobber or constraint string literal");
-        if (n == 2) { e->vtype = type_void(); return e->vtype; }
-        int two_out = (n == 7 || n == 8);
-        int in_cons_idx = two_out ? 5 : 3;
-        int in_val_idx = two_out ? 6 : 4;
-        if (e->u.call.args[in_cons_idx]->kind != EX_STRING)
-            fennec_error(e->line, 1, c->file,
-                         "asm() expects an input constraint string literal");
-        if ((n == 6 || n == 8) && e->u.call.args[n - 1]->kind != EX_STRING)
-            fennec_error(e->line, 1, c->file,
-                         "asm() expects a clobber string literal");
-        const char *oc = e->u.call.args[1]->u.sval;
-        if (!oc[0] || (oc[0] != '=' && oc[0] != '+'))
-            fennec_error(e->line, 1, c->file,
-                         "asm() output constraint must start with '=' or '+'");
-        Type *pt = check_expr(c, e->u.call.args[2]);
-        if (!is_raw_ptr(pt) || !pt->elem || pt->elem->kind == TY_VOID)
-            fennec_error(e->line, 1, c->file,
-                         "asm() output operand must be a non-void raw pointer");
-        if (two_out) {
-            if (e->u.call.args[3]->kind != EX_STRING)
-                fennec_error(e->line, 1, c->file,
-                             "asm() expects a second output constraint string literal");
-            const char *oc2 = e->u.call.args[3]->u.sval;
-            if (!oc2[0] || (oc2[0] != '=' && oc2[0] != '+'))
-                fennec_error(e->line, 1, c->file,
-                             "asm() output constraint must start with '=' or '+'");
-            Type *pt2 = check_expr(c, e->u.call.args[4]);
-            if (!is_raw_ptr(pt2) || !pt2->elem || pt2->elem->kind == TY_VOID)
-                fennec_error(e->line, 1, c->file,
-                             "asm() output operand must be a non-void raw pointer");
-            if (!type_equal(pt2->elem, pt->elem))
-                fennec_error(e->line, 1, c->file,
-                             "asm() output operands must have the same type");
+        if (n == 2) {
+            asm_check_clobbers(e->line, c->file, e->u.call.args[1]->u.sval);
+            asm_check_template(e->line, c->file, e->u.call.args[0]->u.sval, 0);
+            e->vtype = type_void();
+            return e->vtype;
         }
-        check_expr_expected(c, e->u.call.args[in_val_idx], pt->elem);
-        e->vtype = pt->elem;
+        int has_clobber = (n % 2 == 0);
+        int pair_end = has_clobber ? n - 1 : n;
+        int nops = (pair_end - 1) / 2;
+        if (nops > FENNEC_ASM_MAX_OPERANDS)
+            fennec_error(e->line, 1, c->file,
+                         "asm() supports at most %d outputs and %d inputs",
+                         FENNEC_ASM_MAX_OUTPUTS, FENNEC_ASM_MAX_INPUTS);
+        if (has_clobber) {
+            Expr *ce = e->u.call.args[pair_end];
+            if (ce->kind != EX_STRING)
+                fennec_error(e->line, 1, c->file,
+                             "asm() expects a clobber string literal");
+            asm_check_clobbers(e->line, c->file, ce->u.sval);
+        }
+        int nout = 0;
+        int nin = 0;
+        int seen_input = 0;
+        Type *elem = NULL;
+        for (int i = 0; i < nops; i++) {
+            Expr *ce = e->u.call.args[1 + 2 * i];
+            Expr *ve = e->u.call.args[2 + 2 * i];
+            if (ce->kind != EX_STRING)
+                fennec_error(e->line, 1, c->file,
+                             "asm() operand constraints must be string literals");
+            const char *cs = ce->u.sval;
+            int is_out = (cs[0] == '=' || cs[0] == '+');
+            asm_check_constraint(e->line, c->file, cs, is_out);
+            if (is_out) {
+                if (seen_input)
+                    fennec_error(e->line, 1, c->file,
+                                 "asm() outputs must precede inputs");
+                if (nout >= FENNEC_ASM_MAX_OUTPUTS)
+                    fennec_error(e->line, 1, c->file,
+                                 "asm() supports at most %d outputs",
+                                 FENNEC_ASM_MAX_OUTPUTS);
+                Type *pt = check_expr(c, ve);
+                if (!is_raw_ptr(pt) || !pt->elem || pt->elem->kind == TY_VOID)
+                    fennec_error(e->line, 1, c->file,
+                                 "asm() output operand must be a non-void raw pointer");
+                if (!elem)
+                    elem = pt->elem;
+                else if (!type_equal(elem, pt->elem))
+                    fennec_error(e->line, 1, c->file,
+                                 "asm() output operands must have the same type");
+                nout++;
+            } else {
+                if (nout == 0)
+                    fennec_error(e->line, 1, c->file,
+                                 "asm() operand list must start with an output constraint");
+                if (nin >= FENNEC_ASM_MAX_INPUTS)
+                    fennec_error(e->line, 1, c->file,
+                                 "asm() supports at most %d inputs",
+                                 FENNEC_ASM_MAX_INPUTS);
+                seen_input = 1;
+                check_expr_expected(c, ve, elem);
+                nin++;
+            }
+        }
+        if (nout == 0)
+            fennec_error(e->line, 1, c->file,
+                         "asm() requires at least one output operand");
+        asm_check_template(e->line, c->file, e->u.call.args[0]->u.sval,
+                           nout + nin);
+        e->vtype = elem;
         return e->vtype;
     }
     if (!strcmp(name, "len")) {

@@ -48,7 +48,8 @@ jobs:
             "lib/ed25519.fncx", "lib/ota_ed25519.fncx", "tests/kernel/atomics.fncx",
             "examples/industrial_bridge/bridge.fncx",
             "examples/modbus_gateway/gateway.fncx",
-            "examples/ota_updater/updater.fncx")
+            "examples/ota_updater/updater.fncx",
+            "examples/cortex_m_ota/secure_ota.fncx")
           python tools/fennec_tools.py c-quality @files --fennec ./fennec.exe --cc gcc --keep tests/build/c-quality
           exit $LASTEXITCODE
 
@@ -81,8 +82,9 @@ jobs:
             examples/industrial_bridge/bridge.fncx \
             examples/modbus_gateway/gateway.fncx \
             examples/ota_updater/updater.fncx \
+            examples/cortex_m_ota/secure_ota.fncx \
             --fennec ./fennec --cc gcc --keep tests/build/c-quality
-      - name: External Cortex-M3 project via Makefile
+      - name: External Cortex-M3 projects via Makefile
         run: |
           set -e
           make -s --no-print-directory -C examples/cortex_m_app FENNEC=../../fennec clean all
@@ -90,6 +92,11 @@ jobs:
           tr -d '\r' < examples/cortex_m_app/expected.txt > tests/build/cortex_m_make.expected
           tr -d '\r' < tests/build/cortex_m_make.raw > tests/build/cortex_m_make.actual
           diff -u tests/build/cortex_m_make.expected tests/build/cortex_m_make.actual
+          make -s --no-print-directory -C examples/cortex_m_ota FENNEC=../../fennec clean all
+          make -s --no-print-directory -C examples/cortex_m_ota FENNEC=../../fennec run > tests/build/cortex_m_ota_make.raw
+          tr -d '\r' < examples/cortex_m_ota/expected.txt > tests/build/cortex_m_ota_make.expected
+          tr -d '\r' < tests/build/cortex_m_ota_make.raw > tests/build/cortex_m_ota_make.actual
+          diff -u tests/build/cortex_m_ota_make.expected tests/build/cortex_m_ota_make.actual
       - name: Gateway fuzz with ASan and UBSan
         run: |
           set -e

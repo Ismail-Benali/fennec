@@ -433,7 +433,7 @@ static void usage(const char *argv0) {
             "       %s lib <input.fnc> [more.fnc ...] [-o libfoo.a] [--freestanding] [--kernel]\n"
             "       %s cross <input.fnc> --target <cortex-m3|riscv32> [-o out.elf] [--cc compiler]\n"
             "       %s build [fennec.toml]\n"
-            "       %s check <input.fnc> [more.fnc ...]\n"
+            "       %s check <input.fnc> [more.fnc ...] [--target <cortex-m3|riscv32>]\n"
             "       %s ffi <input.fnc> [more.fnc ...] [--strict]\n"
             "       %s run [--cc compiler] <input.fnc> [args...]\n"
             "       %s test [tests-dir]\n", argv0, argv0, argv0, argv0, argv0, argv0, argv0, argv0);
@@ -872,6 +872,7 @@ static int cmd_cross(int argc, char **argv) {
     char *cpath = with_ext(elf, ".c");
 
     Program *prog = compile_inputs(inputs, ninput);
+    fennec_set_asm_target(targetname);
     fennec_semantic(prog, inputs[0]);
     GenOptions gopts;
     memset(&gopts, 0, sizeof(gopts));
@@ -1050,14 +1051,33 @@ static int cmd_ffi(int argc, char **argv) {
 static int cmd_check(int argc, char **argv) {
     char **inputs = (char **)xmalloc(sizeof(char *) * (size_t)argc);
     int ninput = 0;
+    const char *targetname = NULL;
     for (int i = 2; i < argc; i++) {
-        if (argv[i][0] == '-') {
+        if (!strcmp(argv[i], "--target")) {
+            if (i + 1 >= argc) {
+                fprintf(stderr, "fennec: --target needs a target name\n");
+                return 2;
+            }
+            targetname = argv[++i];
+        } else if (argv[i][0] == '-') {
             fprintf(stderr, "fennec: unknown option '%s'\n", argv[i]);
             return 2;
+        } else {
+            inputs[ninput++] = argv[i];
         }
-        inputs[ninput++] = argv[i];
     }
     if (ninput == 0) { usage(argv[0]); return 2; }
+    if (targetname) {
+        const CrossTarget *t = NULL;
+        for (int i = 0; cross_targets[i].name; i++)
+            if (!strcmp(cross_targets[i].name, targetname)) t = &cross_targets[i];
+        if (!t) {
+            fprintf(stderr, "fennec: unknown target '%s' (available: cortex-m3, riscv32)\n",
+                    targetname);
+            return 2;
+        }
+        fennec_set_asm_target(targetname);
+    }
     for (int i = 0; i < ninput; i++) {
         char *one[1];
         one[0] = inputs[i];

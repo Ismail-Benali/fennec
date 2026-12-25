@@ -18,6 +18,7 @@ a.out
 /tests/build/
 /tests/multifile/app.c
 /examples/cortex_m_app/build/
+/examples/cortex_m_ota/build/
 
 # Local build output
 /build/

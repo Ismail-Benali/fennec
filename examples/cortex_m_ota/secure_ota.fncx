@@ -1,0 +1,182 @@
+/* Secure OTA integration component for Cortex-M class firmware.
+
+   Combines signed OTA policy verification (Ed25519), ISO-TP transport over
+   classic CAN or CAN FD, COBS/SLIP framing, and the streaming OTA updater.
+   The C firmware side owns flash programming and boot selection through the
+   generated OtaAB/OtaBoot API. */
+
+import lib.isotp
+import lib.ota_ed25519
+import "examples/ota_updater/updater.fncx"
+
+enum SecureOtaError |>
+    BadConfig
+    IsotpFailed
+    FramingFailed
+    UpdateFailed
+    Incomplete
+    NoSpace
+<|
+
+struct SecureLinkStat |>
+    frames: i32
+    flow_controls: i32
+<|
+
+struct SecureCollect |>
+    stored: i32
+    messages: i32
+    frames: i32
+    flow_controls: i32
+    ends: i32
+    flags: u16
+    phase: i32
+    total_len: u32
+    crc: u32
+<|
+
+func secure_ota_verify(slice<u8> payload, u16 flags, OtaDevice device, u32 key_id, slice<u8> public_key) -> Result<OtaPolicyInfo, OtaPolicyError> |>
+    let auth: OtaEd25519Auth = OtaEd25519Auth{
+        key_id: key_id,
+        public_key: public_key,
+        required: 1
+    }
+    return ota_policy_verify_ed25519(payload, flags, device, auth)
+<|
+
+func secure_ota_link_send(slice<u8> payload, i32 frame_len, u8 block_size, u8 stmin, u8 pad, slice<u8> out) -> Result<SecureLinkStat, SecureOtaError> |>
+    unsafe |>
+    let n: i32 = len(payload)
+    if n <= 0 || len(out) < n |> return Err(SecureOtaError.BadConfig) <|
+    let txr: Result<IsotpTx, IsoTpError> = isotp_tx_new(n as u32, pad)
+    if frame_len != 8 |> txr = isotp_tx_new_fd(n as u32, pad, frame_len) <|
+    if !txr.ok |> return Err(SecureOtaError.IsotpFailed) <|
+    let tx: IsotpTx = txr.val
+    let rx: IsotpRx = isotp_rx_new()
+    let fc: IsotpFcTx = isotp_fc_tx_new(block_size, stmin)
+    let frame: array<u8, 64> = [0 as u8; 64]
+    let fcbuf: array<u8, 8> = [0 as u8; 8]
+    let done: i32 = 0
+    let guard: i32 = 0
+    let frames: i32 = 0
+    let flows: i32 = 0
+
+    while done == 0 && guard < 2000 |>
+        guard = guard + 1
+        let step: Result<i32, IsoTpError> = isotp_tx_next(&tx, payload, frame[0..frame_len])
+        if !step.ok |>
+            if step.err == IsoTpError.WaitFlow |>
+                let fr: Result<i32, IsoTpError> = isotp_fc_tx_take(&fc, fcbuf[0..8], pad)
+                if !fr.ok |> return Err(SecureOtaError.IsotpFailed) <|
+                let flow: Result<i32, IsoTpError> = isotp_tx_flow(&tx, fcbuf[0..8])
+                if !flow.ok |> return Err(SecureOtaError.IsotpFailed) <|
+                flows = flows + 1
+            <| else |>
+                return Err(SecureOtaError.IsotpFailed)
+            <|
+        <| else |>
+            frames = frames + 1
+            let kind: i32 = (frame[0] as i32) >> 4
+            let rr: Result<i32, IsoTpError> = isotp_rx_feed(&rx, frame[0..frame_len], out)
+            if !rr.ok |> return Err(SecureOtaError.IsotpFailed) <|
+            if kind == 0 |>
+                if rr.val != 2 |> return Err(SecureOtaError.IsotpFailed) <|
+                done = 1
+            <| else |>
+                if kind == 1 |>
+                    if rr.val != 1 |> return Err(SecureOtaError.IsotpFailed) <|
+                    isotp_fc_tx_on_ff(&fc)
+                <| else |>
+                    if kind == 2 |>
+                        if rr.val == 2 |>
+                            isotp_fc_tx_on_cf(&fc, 1)
+                            done = 1
+                        <| else |>
+                            if rr.val != 1 |> return Err(SecureOtaError.IsotpFailed) <|
+                            isotp_fc_tx_on_cf(&fc, 0)
+                        <|
+                    <| else |>
+                        return Err(SecureOtaError.IsotpFailed)
+                    <|
+                <|
+            <|
+        <|
+    <|
+
+    if done == 0 |> return Err(SecureOtaError.IsotpFailed) <|
+    if isotp_tx_state(&tx) != 3 |> return Err(SecureOtaError.IsotpFailed) <|
+    if isotp_rx_state(&rx) != 2 |> return Err(SecureOtaError.IsotpFailed) <|
+    if isotp_rx_total_len(&rx) != (n as u32) |> return Err(SecureOtaError.IsotpFailed) <|
+    if isotp_fc_tx_pending(&fc) != 0 |> return Err(SecureOtaError.IsotpFailed) <|
+    return Ok(SecureLinkStat{ frames: frames, flow_controls: flows })
+    <|
+<|
+
+func secure_ota_collect(slice<u8> wire, i32 mode, i32 chunk, i32 frame_len, u8 block_size, u8 stmin, u8 pad, slice<u8> staging) -> Result<SecureCollect, SecureOtaError> |>
+    unsafe |>
+    let wlen: i32 = len(wire)
+    if wlen <= 0 || chunk <= 0 || len(staging) <= 0 |> return Err(SecureOtaError.BadConfig) <|
+    if frame_len != 8 && isotp_dlc_valid(frame_len) == 0 |> return Err(SecureOtaError.BadConfig) <|
+    let fsr: Result<FramingStream, FramingStreamError> = framing_stream_new(mode, 512)
+    if !fsr.ok |> return Err(SecureOtaError.FramingFailed) <|
+    let fs: FramingStream = fsr.val
+    let up: OtaUpdate = upd_new(len(staging) as u32)
+    let msg: array<u8, 512> = [0 as u8; 512]
+    let off: i32 = 0
+    let messages: i32 = 0
+    let frames: i32 = 0
+    let flows: i32 = 0
+    let ends: i32 = 0
+    let stored: i32 = 0
+    let sealed: i32 = 0
+
+    while off < wlen |>
+        let n: i32 = chunk
+        if wlen - off < n |> n = wlen - off <|
+        let link: Result<SecureLinkStat, SecureOtaError> = secure_ota_link_send(wire[off..off + n], frame_len, block_size, stmin, pad, msg[0..512])
+        if !link.ok |> return Err(link.err) <|
+        frames = frames + link.val.frames
+        flows = flows + link.val.flow_controls
+        messages = messages + 1
+
+        let j: i32 = 0
+        while j < n |>
+            if sealed != 0 |> return Err(SecureOtaError.FramingFailed) <|
+            let dec: u8 = 0 as u8
+            let fr: Result<i32, FramingStreamError> = framing_stream_feed(&fs, msg[j], &dec)
+            if !fr.ok |> return Err(SecureOtaError.FramingFailed) <|
+            if fr.val == 2 |> ends = ends + 1 <|
+            if fr.val == 1 |>
+                let before: i32 = upd_phase(&up)
+                let ur: Result<i32, UpdError> = upd_feed(&up, dec)
+                if !ur.ok |> return Err(SecureOtaError.UpdateFailed) <|
+                if before == 1 |>
+                    if stored >= len(staging) |> return Err(SecureOtaError.NoSpace) <|
+                    staging[stored] = dec
+                    stored = stored + 1
+                <|
+            <|
+            if fr.val == 2 && upd_phase(&up) == 2 |> sealed = 1 <|
+            j = j + 1
+        <|
+        off = off + n
+    <|
+
+    if sealed == 0 |>
+        if ends == 0 || upd_phase(&up) == 2 |> return Err(SecureOtaError.FramingFailed) <|
+        return Err(SecureOtaError.Incomplete)
+    <|
+    if upd_phase(&up) != 2 |> return Err(SecureOtaError.Incomplete) <|
+    return Ok(SecureCollect{
+        stored: stored,
+        messages: messages,
+        frames: frames,
+        flow_controls: flows,
+        ends: ends,
+        flags: upd_flags(&up),
+        phase: upd_phase(&up),
+        total_len: upd_total_len(&up),
+        crc: upd_crc(&up)
+    })
+    <|
+<|

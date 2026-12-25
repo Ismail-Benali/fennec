@@ -91,9 +91,10 @@ The following are explicitly not guaranteed:
   testing on the target.
 - The correctness of the host C compiler, linker, startup files, or linker
   scripts. Fennec trusts the selected C toolchain (GCC or Clang) and the
-  target package. The QEMU startup/BSP files under `targets/` and
-  `examples/cortex_m_app/` are reference integration material, not a vendor
-  board port, pin/clock configuration, or production BSP.
+  target package. The QEMU startup/BSP files under `targets/`,
+  `examples/cortex_m_app/` and `examples/cortex_m_ota/` are reference
+  integration material, not vendor board ports, pin/clock configuration, or
+  production BSPs.
 - Target execution, hardware timing, and target sanitizer behavior inferred
   from `c-quality` or hosted ASan/UBSan runs. Those checks compile or run
   generated C on the host and do not replace target testing.
@@ -158,9 +159,9 @@ For a component intended for production:
 - For C integration: compile one translation unit including the generated
   headers, check struct sizes and alignment with static assertions, and test
   every exported symbol from C. Build and run the external
-  `examples/cortex_m_app/` project (or an equivalent project for the real
-  target) to verify the generated libraries against an independent BSP,
-  startup file and linker script.
+  `examples/cortex_m_app/` and `examples/cortex_m_ota/` projects (or equivalent
+  projects for the real target) to verify the generated libraries against an
+  independent BSP, startup file and linker script.
 
 ## 6. Status
 
