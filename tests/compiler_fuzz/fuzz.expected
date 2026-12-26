@@ -1,1 +1,1 @@
-compiler fuzz ok iterations=2000 seeds=7 accepted=76 syntax_rejected=1810 semantic_rejected=114
+compiler fuzz ok iterations=2000 seeds=12 accepted=68 syntax_rejected=1826 semantic_rejected=106

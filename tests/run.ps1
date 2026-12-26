@@ -70,6 +70,32 @@ Get-ChildItem -LiteralPath (Join-Path $root "cases") -Filter *.fnc | Sort-Object
     }
 }
 
+# Compile-only positive cases (for example, extern declarations without a host).
+$okdir = Join-Path $root "compile_ok"
+if (Test-Path -LiteralPath $okdir) {
+    $okbuild = Join-Path $build "compile_ok"
+    New-Item -ItemType Directory -Path $okbuild -Force | Out-Null
+    foreach ($file in (Get-ChildItem -LiteralPath $okdir -Filter *.fnc | Sort-Object Name)) {
+        $name = $file.BaseName
+        $cfile = Join-Path $okbuild "$name.c"
+        $obj = Join-Path $okbuild "$name.o"
+        $out = & $fennec $file.FullName $cfile 2>&1
+        if ($LASTEXITCODE -ne 0) {
+            Write-Host "FAIL ok_$name (fennec): $out"
+            $fail++
+            continue
+        }
+        $cc = & $hostcc -std=c11 -Wall -Wextra -Werror -c $cfile -o $obj 2>&1
+        if ($LASTEXITCODE -ne 0 -or $cc) {
+            Write-Host "FAIL ok_$name (gcc): $cc"
+            $fail++
+            continue
+        }
+        Write-Host "ok   ok_$name"
+        $pass++
+    }
+}
+
 # Static library build + C header + C-host <-> Fennec round trip.
 $libsrc = Join-Path $root "lib/protocol.fnc"
 $libhost = Join-Path $root "lib/host.c"
@@ -1573,7 +1599,10 @@ if ($fuzzok) {
         (Join-Path $root "cases/struct_order.fnc"), (Join-Path $root "cases/destructure.fnc"),
         (Join-Path $root "cases/borrow.fnc"), (Join-Path $root "cases/result_match.fnc"),
         (Join-Path $root "cases/asm_multi.fnc"), (Join-Path $root "cases/borrow_loops_match.fnc"),
-        (Join-Path $root "cases/match_range.fnc")
+        (Join-Path $root "cases/match_range.fnc"), (Join-Path $root "cases/if_let.fnc"),
+        (Join-Path $root "cases/while_let.fnc"), (Join-Path $root "cases/result_payloads.fnc"),
+        (Join-Path $root "compile_ok/destructure_result_scalar.fnc"),
+        (Join-Path $root "compile_ok/destructure_scalar_fields.fnc")
     )
     $fuzzexe = Join-Path $fuzzdir "fuzz$exeExt"
     $factual = Normalize (& $fuzzexe 2000 @fuzzSeeds 2>&1 | Out-String)

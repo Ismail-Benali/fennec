@@ -2,6 +2,7 @@
 """Generate deterministic safe Fennec programs and compile generated C strictly."""
 
 import argparse
+import os
 import random
 import shutil
 import subprocess
@@ -182,11 +183,135 @@ func main() -> int {{
 """
 
 
+def template_destructure_struct_array(r):
+    a = r.randint(1, 20)
+    b = r.randint(1, 20)
+    c = r.randint(1, 20)
+    d = r.randint(1, 20)
+    return f"""struct Point {{
+    x: int
+    y: int
+}}
+
+struct Bundle {{
+    pts: array<Point, 2>
+    tag: int
+}}
+
+func main() -> int {{
+    let base: Point = Point{{ x: {a}, y: {b} }}
+    let bundle: Bundle = Bundle{{
+        pts: [base, Point{{ x: {c}, y: {d} }}],
+        tag: {a + c}
+    }}
+    let Bundle {{ pts: [first, Point {{ x: px, y: _ }}], tag }} = bundle
+    let arr: array<int, 2> = [first.x + px, first.y + tag]
+    let [left, right]: array<int, 2> = arr
+    let Point {{ x, y: renamed }} = base
+    print("%d %d %d %d %d\\n", left, right, x, renamed, tag)
+    return left + right + x + renamed + tag
+}}
+"""
+
+
+def template_destructure_result(r):
+    step = r.randint(1, 9)
+    base = r.randint(0, 20)
+    start = r.randint(-1, 4)
+    return f"""struct Point {{
+    x: int
+    y: int
+}}
+
+func fetch(int i) -> Result<Point, int> {{
+    if i < 0 {{
+        return Err(-i)
+    }}
+    if i >= 3 {{
+        return Err(100 + i)
+    }}
+    return Ok(Point{{ x: i * {step} + {base}, y: i + {base} }})
+}}
+
+func main() -> int {{
+    let checked: Result<Point, int> = fetch({start})
+    if let Ok(Point {{ x: ix, y: iy }}) = checked {{
+        print("iflet=%d,%d\\n", ix, iy)
+    }} else {{
+        print("iflet=err\\n")
+    }}
+    let i: int = 0
+    while let Ok(Point {{ x: wx, y: wy }}) = fetch(i) {{
+        print("while=%d,%d\\n", wx, wy)
+        i = i + 1
+        if i >= 3 {{
+            break
+        }}
+    }}
+    match checked {{
+        Ok(Point {{ x: mx, y: _ }}) => print("match_ok=%d\\n", mx)
+        Err(code) => print("match_err=%d\\n", code)
+    }}
+    return i
+}}
+"""
+
+
+def template_destructure_nested_result(r):
+    a = r.randint(1, 30)
+    b = r.randint(1, 30)
+    c = r.randint(1, 30)
+    d = r.randint(1, 30)
+    return f"""struct Point {{
+    x: int
+    y: int
+}}
+
+struct Line {{
+    a: Point
+    b: Point
+}}
+
+func make() -> Result<Line, int> {{
+    if {a} > 100 {{
+        return Err({a})
+    }}
+    return Ok(Line{{
+        a: Point{{ x: {a}, y: {b} }},
+        b: Point{{ x: {c}, y: {d} }}
+    }})
+}}
+
+func main() -> int {{
+    let r: Result<Line, int> = make()
+    let total: int = 0
+    if let Ok(Line {{ a: Point {{ x: ax, y: ay }}, b: Point {{ x: bx, y: _ }} }}) = r {{
+        total = ax + ay + bx
+        print("iflet=%d\\n", total)
+    }} else {{
+        print("iflet=err\\n")
+    }}
+    match r {{
+        Ok(Line {{ a: Point {{ x: _, y: my }}, b: Point {{ x: mx, y: _ }} }}) => {{
+            print("match=%d,%d\\n", mx, my)
+        }}
+        Err(code) => {{
+            print("match_err=%d\\n", code)
+        }}
+    }}
+    return total
+}}
+"""
+
+
 TEMPLATES = [
     template_result_fields,
     template_borrow_match,
     template_arrays_switch,
     template_nested_structs,
+    template_destructure_struct_array,
+    template_destructure_result,
+    template_destructure_nested_result,
 ]
 
 
@@ -251,8 +376,11 @@ def main():
             return 1
         for cc in compilers:
             obj = work / f"property_{index:02d}.o"
+            cflags = ["-std=c11", "-Wall", "-Wextra", "-Werror"]
+            if os.name == "nt":
+                cflags += ["-D_CRT_SECURE_NO_WARNINGS", "-Wno-deprecated-declarations"]
             proc = subprocess.run(
-                [cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-c", str(cfile), "-o", str(obj)],
+                [cc, *cflags, "-c", str(cfile), "-o", str(obj)],
                 cwd=str(repo),
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,

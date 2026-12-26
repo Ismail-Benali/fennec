@@ -1502,6 +1502,7 @@ emits C from the already-checked AST.
 | `tests/kernel/` | Kernel-profile library + C host tests (Modbus, Modbus ASCII, OTA, framing, ISO-TP, CRC, bytes, atomics) |
 | `tests/kernel_negative/` | Features rejected by `fennec lib --kernel` |
 | `tests/negative/` | Programs that must be rejected (or abort at run time), including destructuring pattern errors |
+| `tests/compile_ok/` | Compile-only positive extern and provenance checks |
 | `tests/bytes/` | Allocation-free byte-slice module C host and expected output |
 | `tests/compiler_fuzz/` | Deterministic compiler fuzz harness and generated-program property checks |
 
@@ -1515,7 +1516,8 @@ Fennec is an early but usable language. Implemented and tested:
   struct/array payload patterns
 - struct and array destructuring in `let`, `if let`, `while let` and
   `Ok(...)`/`Err(...)` match arms, with renaming, `_` wildcards, nested
-  patterns and duplicate/type/length checks
+  patterns, duplicate/type/length checks and provenance pruning for scalar
+  fields/elements that cannot carry slice or arena provenance
 - fixed-size arrays with run-time bounds checks, and `slice<T>` views
 - structs (dependency-ordered), enums, and exhaustive `match` with guards
 - slice/string lifetime checks that reject returning or storing local slices
@@ -1646,7 +1648,7 @@ fuzz/property checks, and the industrial bridge, Modbus gateway, Modbus ASCII,
 OTA updater, ISO-TP, OTA installer and OTA-over-ISO-TP tests) and
 `tests/negative.ps1` (rejected programs, destructuring and run-time checks,
 kernel-profile rejections and the diagnostic excerpt check), or `fennec test`.
-Current baseline: 140 positive checks, 123 negative checks and 10 Python tool
+Current baseline: 142 positive checks, 132 negative checks and 10 Python tool
 tests passing. CI also builds and tests with Clang on Linux, runs the compiler
 and component fuzz harnesses under ASan/UBSan, and runs the external Cortex-M3
 projects through their `Makefile`/CMake builds on Linux.

@@ -55,6 +55,33 @@ for src in "$root"/cases/*.fnc; do
     fi
 done
 
+if [ -d "$root/compile_ok" ]; then
+    mkdir -p "$build/compile_ok"
+    for src in "$root"/compile_ok/*.fnc; do
+        [ -f "$src" ] || continue
+        name=$(basename "$src" .fnc)
+        cfile="$build/compile_ok/$name.c"
+        obj="$build/compile_ok/$name.o"
+        if ! "$fennec" "$src" "$cfile" >/dev/null 2>"$build/compile_ok/fennec.err"; then
+            echo "FAIL ok_$name (fennec): $(cat "$build/compile_ok/fennec.err")"
+            fail=$((fail + 1))
+            continue
+        fi
+        if ! gcc -std=c11 -Wall -Wextra -Werror -c "$cfile" -o "$obj" 2>"$build/compile_ok/gcc.err"; then
+            echo "FAIL ok_$name (gcc): $(cat "$build/compile_ok/gcc.err")"
+            fail=$((fail + 1))
+            continue
+        fi
+        if [ -s "$build/compile_ok/gcc.err" ]; then
+            echo "FAIL ok_$name (gcc warnings): $(cat "$build/compile_ok/gcc.err")"
+            fail=$((fail + 1))
+            continue
+        fi
+        echo "ok   ok_$name"
+        pass=$((pass + 1))
+    done
+fi
+
 echo ""
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]

@@ -34,7 +34,9 @@ static const char *fragments[] = {
     "Ok(", "Err(", "unsafe", "asm(", "=>", "->", "..", "...", "(", ")", "{",
     "}", "[", "]", ";", ":", "=", "\n", "\"", "//", "/*", "*/", "\\", "0x",
     "18446744073709551615", "2147483648", "\"\\u0041\"", "\"\\777\"", "ref<",
-    "refmut<", "ptr<", "slice<", "u32", "i32", "void"
+    "refmut<", "ptr<", "slice<", "u32", "i32", "void",
+    "if let ", "while let ", "let [", "]: array<int, 2> = ",
+    "{ x, y }", "{ data: ", "match r {", "=> {", "..="
 };
 
 static int probe_source(char *buf, int *parsed) {

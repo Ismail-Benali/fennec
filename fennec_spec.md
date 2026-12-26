@@ -187,9 +187,11 @@ annotation on the `let`. Nested patterns are allowed in struct fields and array
 elements. Fields may be empty (`Point {}`) to ignore every field.
 
 Each bound name receives a copy of the matching field/element value; a bound
-slice still carries the slice's tracked provenance. All names enter scope at
-once. Duplicate binding names, duplicate fields, unknown fields, a struct pattern
-for a different struct type, an array pattern for a non-array or wrong length,
+slice still carries the slice's tracked provenance, while scalar bindings whose
+types cannot carry slices or strings do not inherit unrelated provenance. All
+names enter scope at once. Duplicate binding names, duplicate fields, unknown
+fields, a struct pattern for a different struct type, an array pattern for a
+non-array or wrong length,
 and any attempt to bind a reference are compile errors. A pattern binding
 copies values and cannot observe later changes to the source aggregate.
 Patterns apply to struct and array values only in `let`; they do not imply
@@ -622,12 +624,13 @@ when the block exits, including on early `return`. Allocations made before the
 block are preserved. Returning or assigning a string allocated inside a
 finished or enclosing `arena` block, or a slice backed by local storage, is a
 compile-time error; provenance is tracked through bindings, `if let`, `while
-let`, `match`, `Result` payloads and loops. Passing a locally backed slice to
-an `extern` function is also rejected. Raw pointers obtained through `unsafe`
-are not tracked. Memory allocated outside any `arena` block remains until
-process exit or an enclosing scope cleanup. The allocation backend must be
-available: hosted executables use `malloc` by default, while freestanding
-builds need `set_allocator`.
+let`, `match`, `Result` payloads, loops, field access and indexing, and is
+retained only for value types that can carry slices or strings. Passing a
+locally backed slice to an `extern` function is also rejected. Raw pointers
+obtained through `unsafe` are not tracked. Memory allocated outside any `arena`
+block remains until process exit or an enclosing scope cleanup. The allocation
+backend must be available: hosted executables use `malloc` by default, while
+freestanding builds need `set_allocator`.
 
 ### 6.17 Function pointers
 

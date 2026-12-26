@@ -53,7 +53,10 @@ and no modules built on them:
   enclosing `arena` block, and passing a locally backed slice to an `extern`
   function. Provenance follows ordinary `let`, destructuring patterns,
   `if let`, `while let`, `match` bindings and `for` loop variables; safe
-  parameter slices may be returned and are tracked as caller-owned.
+  parameter slices may be returned and are tracked as caller-owned. Provenance
+  is retained only for value types that can carry slices or strings, so scalar
+  fields and elements extracted from aggregates that also hold slices do not
+  inherit unrelated slice provenance.
 - Struct and array destructuring is checked statically: fields exist and belong
   to the matched struct, array pattern length matches the array type, duplicate
   binding names and duplicate fields are rejected, reference bindings are

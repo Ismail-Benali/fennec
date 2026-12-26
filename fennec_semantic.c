@@ -356,6 +356,12 @@ static int type_carries_prov(Ctx *c, Type *t, int depth) {
     }
 }
 
+static void filter_value_prov(Ctx *c, Type *t, int *prov_local, int *prov_arena) {
+    if (!prov_local || !prov_arena || type_carries_prov(c, t, 0)) return;
+    *prov_local &= PROV_LOCAL_STORAGE;
+    *prov_arena = 0;
+}
+
 static int type_has_string(Ctx *c, Type *t, int depth) {
     if (!t || depth > 32) return 0;
     switch (t->kind) {
@@ -1959,6 +1965,7 @@ static Type *check_expr(Ctx *c, Expr *e) {
             e->vtype = bt->elem;
             e->prov_local = e->u.index.base->prov_local;
             e->prov_arena = e->u.index.base->prov_arena;
+            filter_value_prov(c, e->vtype, &e->prov_local, &e->prov_arena);
             if (c->defer_access == 0) {
                 Target tg;
                 if (target_of_lvalue(c, e, &tg))
@@ -2014,12 +2021,14 @@ static Type *check_expr(Ctx *c, Expr *e) {
                     e->vtype = bt->elem;
                     e->prov_local = e->u.field.base->prov_local;
                     e->prov_arena = e->u.field.base->prov_arena;
+                    filter_value_prov(c, e->vtype, &e->prov_local, &e->prov_arena);
                     return e->vtype;
                 }
                 if (!strcmp(e->u.field.field, "err"))     {
                     e->vtype = bt->err;
                     e->prov_local = e->u.field.base->prov_local;
                     e->prov_arena = e->u.field.base->prov_arena;
+                    filter_value_prov(c, e->vtype, &e->prov_local, &e->prov_arena);
                     return e->vtype;
                 }
                 fennec_error(e->line, 1, c->file,
@@ -2038,6 +2047,7 @@ static Type *check_expr(Ctx *c, Expr *e) {
                     e->vtype = sd->fields[i].type;
                     e->prov_local = e->u.field.base->prov_local;
                     e->prov_arena = e->u.field.base->prov_arena;
+                    filter_value_prov(c, e->vtype, &e->prov_local, &e->prov_arena);
                     if (c->defer_access == 0) {
                         Target tg;
                         if (target_of_lvalue(c, e, &tg))
@@ -2066,6 +2076,7 @@ static Type *check_expr(Ctx *c, Expr *e) {
             e->vtype = ot->elem;
             e->prov_local = e->u.attempt.e->prov_local;
             e->prov_arena = e->u.attempt.e->prov_arena;
+            filter_value_prov(c, e->vtype, &e->prov_local, &e->prov_arena);
             return e->vtype;
         }
 
@@ -2347,6 +2358,7 @@ static void bind_pattern(Ctx *c, Pattern *pat, Type *subject,
             Sym *ns = sym_add(c, pat->name, subject, pat->line);
             ns->prov_local = prov_local & (PROV_LOCAL_SLICE | PROV_PARAM_SLICE);
             ns->prov_arena = prov_arena;
+            filter_value_prov(c, subject, &ns->prov_local, &ns->prov_arena);
             return;
         }
         case PAT_STRUCT: {
@@ -2467,6 +2479,7 @@ static void check_stmt(Ctx *c, Stmt *s) {
             ns->prov_local = s->u.let.init->prov_local &
                              (PROV_LOCAL_SLICE | PROV_PARAM_SLICE);
             ns->prov_arena = s->u.let.init->prov_arena;
+            filter_value_prov(c, decl, &ns->prov_local, &ns->prov_arena);
             if (is_ref_kind(decl)) {
                 loan_adopt(c, ref_loan, ns->id);
                 ns->ref_loan = ref_loan;
@@ -2571,6 +2584,7 @@ static void check_stmt(Ctx *c, Stmt *s) {
                 fs->prov_local = s->u.fr.coll->prov_local &
                                  (PROV_LOCAL_SLICE | PROV_PARAM_SLICE);
                 fs->prov_arena = s->u.fr.coll->prov_arena;
+                filter_value_prov(c, ct->elem, &fs->prov_local, &fs->prov_arena);
                 c->loop_depth++;
                 check_block(c, s->u.fr.body, s->u.fr.n);
                 c->loop_depth--;
