@@ -274,7 +274,11 @@ jobs:
             tests/cases/struct_order.fnc tests/cases/destructure.fnc \
             tests/cases/borrow.fnc tests/cases/result_match.fnc \
             tests/cases/asm_multi.fnc tests/cases/borrow_loops_match.fnc \
-            tests/cases/match_range.fnc > tests/build/sanitize_compiler_fuzz/actual.raw
+            tests/cases/match_range.fnc tests/cases/if_let.fnc \
+            tests/cases/while_let.fnc tests/cases/result_payloads.fnc \
+            tests/compile_ok/destructure_result_scalar.fnc \
+            tests/compile_ok/destructure_scalar_fields.fnc \
+            > tests/build/sanitize_compiler_fuzz/actual.raw
           tr -d '\r' < tests/compiler_fuzz/fuzz.expected > tests/build/sanitize_compiler_fuzz/expected.txt
           tr -d '\r' < tests/build/sanitize_compiler_fuzz/actual.raw > tests/build/sanitize_compiler_fuzz/actual.txt
           diff -u tests/build/sanitize_compiler_fuzz/expected.txt tests/build/sanitize_compiler_fuzz/actual.txt
