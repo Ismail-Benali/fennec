@@ -22,6 +22,7 @@ jobs:
             mingw-w64-ucrt-x86_64-arm-none-eabi-gcc
             mingw-w64-ucrt-x86_64-riscv64-unknown-elf-gcc
             mingw-w64-ucrt-x86_64-qemu
+            mingw-w64-ucrt-x86_64-ninja
       - name: Build compiler
         shell: pwsh
         run: |
@@ -44,7 +45,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $files = @("lib/modbus.fncx", "lib/ota.fncx", "lib/framing.fncx",
             "lib/modbus_stream.fncx", "lib/isotp.fncx", "lib/sha256.fncx",
-            "lib/modbus_ascii.fncx", "lib/crc.fncx", "lib/sha512.fncx",
+            "lib/modbus_ascii.fncx", "lib/crc.fncx", "lib/bytes.fncx", "lib/sha512.fncx",
             "lib/ed25519.fncx", "lib/ota_ed25519.fncx", "tests/kernel/atomics.fncx",
             "examples/industrial_bridge/bridge.fncx",
             "examples/modbus_gateway/gateway.fncx",
@@ -60,7 +61,7 @@ jobs:
       - name: Install compilers and emulators
         run: |
           sudo apt-get update
-          sudo apt-get install -y gcc binutils libmodbus-dev qemu-system-arm qemu-system-misc gcc-arm-none-eabi
+          sudo apt-get install -y gcc binutils libmodbus-dev qemu-system-arm qemu-system-misc gcc-arm-none-eabi cmake ninja-build
           sudo apt-get install -y gcc-riscv64-unknown-elf || true
           sudo apt-get install -y qemu-system-riscv || true
       - name: Positive, fuzz, minimal, kernel and QEMU tests
@@ -77,7 +78,7 @@ jobs:
           python tools/fennec_tools.py c-quality \
             lib/modbus.fncx lib/ota.fncx lib/framing.fncx \
             lib/modbus_stream.fncx lib/isotp.fncx lib/sha256.fncx \
-            lib/modbus_ascii.fncx lib/crc.fncx lib/sha512.fncx \
+            lib/modbus_ascii.fncx lib/crc.fncx lib/bytes.fncx lib/sha512.fncx \
             lib/ed25519.fncx lib/ota_ed25519.fncx tests/kernel/atomics.fncx \
             examples/industrial_bridge/bridge.fncx \
             examples/modbus_gateway/gateway.fncx \
@@ -236,6 +237,47 @@ jobs:
           tr -d '\r' < tests/modbus_ascii/fuzz.expected > tests/build/sanitize_modbus_ascii/expected.txt
           tr -d '\r' < tests/build/sanitize_modbus_ascii/actual.raw > tests/build/sanitize_modbus_ascii/actual.txt
           diff -u tests/build/sanitize_modbus_ascii/expected.txt tests/build/sanitize_modbus_ascii/actual.txt
+      - name: Bytes host with ASan and UBSan
+        run: |
+          set -e
+          mkdir -p tests/build/sanitize_bytes
+          ./fennec lib lib/bytes.fncx -o tests/build/sanitize_bytes/bytes.a --kernel
+          gcc -std=c11 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer \
+            -I tests/build/sanitize_bytes \
+            tests/build/sanitize_bytes/bytes.c tests/bytes/host.c \
+            -o tests/build/sanitize_bytes/host -lm
+          ASAN_OPTIONS=detect_leaks=0 UBSAN_OPTIONS=halt_on_error=1 \
+            tests/build/sanitize_bytes/host > tests/build/sanitize_bytes/actual.raw
+          tr -d '\r' < tests/bytes/host.expected > tests/build/sanitize_bytes/expected.txt
+          tr -d '\r' < tests/build/sanitize_bytes/actual.raw > tests/build/sanitize_bytes/actual.txt
+          diff -u tests/build/sanitize_bytes/expected.txt tests/build/sanitize_bytes/actual.txt
+      - name: Compiler fuzz with ASan and UBSan
+        run: |
+          set -e
+          mkdir -p tests/build/sanitize_compiler_fuzz
+          CFLAGS="-std=c11 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -I ."
+          gcc $CFLAGS -Dmain=fennec_cli_main -c fennec_compiler.c -o tests/build/sanitize_compiler_fuzz/compiler_cli.o
+          gcc $CFLAGS -c fennec_lexer.c -o tests/build/sanitize_compiler_fuzz/lexer.o
+          gcc $CFLAGS -c fennec_parser.c -o tests/build/sanitize_compiler_fuzz/parser.o
+          gcc $CFLAGS -c fennec_semantic.c -o tests/build/sanitize_compiler_fuzz/semantic.o
+          gcc $CFLAGS -c fennec_codegen.c -o tests/build/sanitize_compiler_fuzz/codegen.o
+          gcc $CFLAGS -c tests/compiler_fuzz/fuzz.c -o tests/build/sanitize_compiler_fuzz/fuzz.o
+          gcc $CFLAGS tests/build/sanitize_compiler_fuzz/compiler_cli.o \
+            tests/build/sanitize_compiler_fuzz/lexer.o \
+            tests/build/sanitize_compiler_fuzz/parser.o \
+            tests/build/sanitize_compiler_fuzz/semantic.o \
+            tests/build/sanitize_compiler_fuzz/codegen.o \
+            tests/build/sanitize_compiler_fuzz/fuzz.o \
+            -o tests/build/sanitize_compiler_fuzz/fuzz -lm
+          ASAN_OPTIONS=detect_leaks=0 UBSAN_OPTIONS=halt_on_error=1 \
+            tests/build/sanitize_compiler_fuzz/fuzz 2000 \
+            tests/cases/struct_order.fnc tests/cases/destructure.fnc \
+            tests/cases/borrow.fnc tests/cases/result_match.fnc \
+            tests/cases/asm_multi.fnc tests/cases/borrow_loops_match.fnc \
+            tests/cases/match_range.fnc > tests/build/sanitize_compiler_fuzz/actual.raw
+          tr -d '\r' < tests/compiler_fuzz/fuzz.expected > tests/build/sanitize_compiler_fuzz/expected.txt
+          tr -d '\r' < tests/build/sanitize_compiler_fuzz/actual.raw > tests/build/sanitize_compiler_fuzz/actual.txt
+          diff -u tests/build/sanitize_compiler_fuzz/expected.txt tests/build/sanitize_compiler_fuzz/actual.txt
       - name: Runtime safety host with ASan and UBSan
         run: |
           set -e

@@ -138,6 +138,28 @@ typedef enum {
     ST_DEFER, ST_MATCH, ST_SWITCH, ST_BREAK, ST_CONTINUE, ST_UNSAFE, ST_ARENA
 } StmtKind;
 
+typedef enum {
+    PAT_WILD, PAT_IDENT, PAT_STRUCT, PAT_ARRAY
+} PatternKind;
+
+typedef struct Pattern Pattern;
+
+typedef struct {
+    char *name;        /* struct field name */
+    Pattern *pattern;
+} PatternField;
+
+struct Pattern {
+    PatternKind kind;
+    int line;
+    char *name;        /* identifier binding or struct type name */
+    Type *type;        /* filled by the semantic pass */
+    PatternField *fields;
+    int nfields;
+    Pattern **elems;
+    int nelems;
+};
+
 typedef struct {
     int is_wild;
     int is_negative;
@@ -148,7 +170,7 @@ typedef struct {
     char *enum_type;   /* NULL unless an enum item pattern */
     char *enum_item;
     int result_kind;   /* 0 none, 1 Ok(...), 2 Err(...) */
-    char *bind;        /* binding name, or NULL for Ok()/_ */
+    Pattern *bind;     /* payload pattern, or NULL for Ok()/_ */
     Expr *guard;       /* optional `if <expr>` after the pattern */
     Stmt **body;
     int nbody;
@@ -165,12 +187,12 @@ struct Stmt {
     StmtKind kind;
     int line;
     union {
-        struct { char *name; Type *decl; Expr *init; } let; /* decl may be NULL */
+        struct { Pattern *pattern; char *name; Type *decl; Expr *init; } let; /* decl may be NULL */
         Expr *expr;
-        struct { Expr *cond; int is_let; int let_kind; char *let_bind; Expr *let_expr;
+        struct { Expr *cond; int is_let; int let_kind; Pattern *let_bind; Expr *let_expr;
                  Stmt **then_body; int then_n;
                  Stmt **else_body; int else_n; } iff;
-        struct { Expr *cond; int is_let; int let_kind; char *let_bind; Expr *let_expr;
+        struct { Expr *cond; int is_let; int let_kind; Pattern *let_bind; Expr *let_expr;
                  Stmt **body; int n; } wh;
         struct { char *var; Expr *from; Expr *to; Expr *coll; int is_range;
                  Type *elem; int coll_is_slice; Stmt **body; int n; } fr;
@@ -255,6 +277,7 @@ Program *fennec_parse(Token *tokens, int count, const char *filename);
 void     fennec_semantic(Program *prog, const char *filename);
 void     fennec_semantic_lib(Program *prog, const char *filename);
 void     fennec_semantic_kernel_lib(Program *prog, const char *filename);
+int      fennec_semantic_probe(Program *prog, const char *filename);
 void     fennec_set_asm_target(const char *target);
 typedef struct {
     int freestanding; /* no libc prelude; hooks + __fennec_entry */
@@ -279,11 +302,15 @@ void fennec_program_merge(Program *dst, Program *src);
 void *xmalloc(size_t n);
 void *xrealloc(void *p, size_t n);
 char *xstrdup(const char *s);
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((noreturn))
+#endif
 void  fennec_error(int line, int col, const char *filename, const char *fmt, ...);
 
 #include <setjmp.h>
 extern int fennec_error_collect;
 extern int fennec_error_count;
+extern int fennec_error_silent;
 extern jmp_buf fennec_error_jmp;
 
 #endif /* FENNEC_H */

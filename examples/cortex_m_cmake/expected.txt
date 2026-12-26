@@ -1,0 +1,15 @@
+cmake_cortex_app uart gateway+ota
+gateway config=1
+gateway tcp status=1 err=0 busy=1
+uart tx rtu len=8 hex=0503006400028450
+uart peer rtu sent=8 got=8 match=1
+uart rx rtu_resp len=9 hex=05030412345678C4C7
+gateway response status=1 busy=0
+gateway tcp reply len=13 hex=10010000000701030412345678
+uart link tx=8 rx=9
+ota build len=30 crc=339497790
+ota uart chunks=4 bytes=30 feed=1 phase=2 received=14 stored=14 payload_match=1 crc_match=1
+ota manifest ok=1 entries=2
+uart tx ack len=4 hex=020E0E01
+uart peer ack match=1
+done

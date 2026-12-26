@@ -58,7 +58,12 @@ fennec check --target cortex-m3 program.fnc
 
 `fennec check` accepts several files and checks each input as its own program;
 `--target <cortex-m3|riscv32>` additionally applies that target's inline-asm
-constraint checks. It is useful in editor tasks and pre-commit hooks. For editor support, open
+constraint checks. The same `--target` flag is accepted by `fennec lib`
+(`fennec lib component.fncx -o build/libfoo.a --kernel --target cortex-m3`) and
+`fennec build [fennec.toml]`; a build TOML can also set `target = "cortex-m3"`.
+`--target` rejects constraint letters that are not valid for that target; it
+does not change the selected C compiler or build flags. It is useful in editor
+tasks and pre-commit hooks. For editor support, open
 `editors/vscode/` as a VS Code extension folder (or copy it into your VS Code
 extensions directory); it contributes syntax highlighting for `.fnc` and
 `.fncx`, bracket/indent rules and snippets. The extension has no language
@@ -124,8 +129,9 @@ extern "C" func host_note(i32 code) -> i32
 
 The host provides `host_note`; the linker resolves it against the archive.
 Useful flags: `--freestanding` (no libc prelude), `--cc <compiler>`,
-`--ar <archiver>`. See `tests/lib/protocol.fnc` and `tests/lib/host.c` for a
-complete C-host <-> Fennec library example.
+`--ar <archiver>`, `--target <cortex-m3|riscv32>` (inline-asm target checks).
+See `tests/lib/protocol.fnc` and `tests/lib/host.c` for a complete
+C-host <-> Fennec library example.
 
 Library builds use a minimal runtime: the generated C includes only the headers
 and helpers the component actually uses. Allocation, files, strings, formatted
@@ -210,6 +216,29 @@ MSYS2 packages `mingw-w64-ucrt-x86_64-arm-none-eabi-gcc`,
 `mingw-w64-x86_64-qemu`; `tests/run.ps1` adds `C:\msys64\ucrt64\bin` and
 `C:\msys64\mingw64\bin` automatically and skips the QEMU tests when the tools
 are missing.
+
+### CMake Cortex-M3 example
+
+`examples/cortex_m_cmake/` integrates the generated gateway and OTA-updater
+kernel libraries into a CMake project for Cortex-M3. It reuses the external
+BSP, startup and linker from `examples/cortex_m_app/`, writes the generated
+`.a`/`.c`/`.h` files into the build directory, compiles and links `app.elf` and
+runs it on QEMU. A simulated UART peer in the C host exercises the Modbus RTU
+gateway and OTA manifest/chunks over the UART transport, including request and
+ACK loopback. It needs CMake 3.20 or newer, `arm-none-eabi-gcc` and
+`qemu-system-arm`; Ninja is optional.
+
+```bash
+cmake -S examples/cortex_m_cmake -B examples/cortex_m_cmake/build -G Ninja \
+  -DCMAKE_TOOLCHAIN_FILE=examples/cortex_m_cmake/cmake/arm-none-eabi.cmake
+cmake --build examples/cortex_m_cmake/build
+cmake --build examples/cortex_m_cmake/build --target run
+```
+
+Pass `-DFENNEC=/path/to/fennec` when the compiler executable is not at the
+repository root. The expected QEMU output is in
+`examples/cortex_m_cmake/expected.txt`. `tests/run.ps1` builds and runs this
+project when CMake, the ARM toolchain and QEMU are available.
 
 ## Reference component: Modbus RTU/TCP bridge
 
@@ -808,6 +837,31 @@ x = 2.5;                     // error: cannot assign f64 to an int variable
 let bad: i8 = 300;           // error: literal does not fit in i8
 ```
 
+### Bindings and destructuring
+
+`let` accepts struct and array patterns in addition to a single name. Patterns
+copy bound fields or elements by value; a bound slice remains a tracked view.
+
+```fennec
+struct Point |> x: int; y: int <|
+struct Line |> a: Point; b: Point <|
+
+let line: Line = Line{ a: Point{ x: 3, y: 4 }, b: Point{ x: 10, y: 20 } };
+let Line { a: Point { x: ax, y: ay }, b: Point { x: bx, y: by } } = line;
+let Point { x, y: renamed } = Point{ x: 2, y: 40 };   // shorthand and rename
+let Point { x: ignored, y: _ } = line.a;              // _ discards a value
+let coords: array<int, 2> = [11, 22];
+let [left, right]: array<int, 2> = coords;             // needs a type
+print("%d %d\n", ax + bx, left + right);
+```
+
+Fields can be nested, renamed or ignored with `_`; `_` cannot be used as a
+shorthand field name. An array pattern must match the array length and needs an
+explicit type annotation. Duplicate binding names, unknown fields, mismatched
+struct types, mismatched array lengths and attempts to bind references are
+compile errors. `let _ = expr;` evaluates `expr` and discards it. `if let`,
+`while let` and `Ok(...)`/`Err(...)` match arms accept the same nested patterns.
+
 ### Functions
 
 ```fennec
@@ -1309,6 +1363,14 @@ keys are stored by reference and must outlive the map. Import it with `import li
 (one lowercase digit), `hex_byte(u8) -> string` (two digits) and
 `hex_value(string) -> i64` (parse a hex number, or `-1` on a bad digit).
 
+`lib/bytes.fncx` is an allocation-free byte-slice helper module
+(`import lib.bytes`) for kernel and freestanding code. It provides
+`bytes_equal`, `bytes_compare`, `bytes_find(haystack, needle, from)`,
+`bytes_fill`, `bytes_copy` and checked big/little-endian
+`bytes_u16_be/le`, `bytes_u32_be/le`, `bytes_put_u16_be/le` and
+`bytes_put_u32_be/le`. Short reads use `BytesError.TooShort`; small outputs use
+`BytesError.NoSpace`.
+
 `lib/ring.fnc` is an allocation-free fixed-capacity 256-byte ring buffer
 (`ByteRing`) with `ring_new`, `ring_len`, `ring_free`, `ring_clear`,
 `ring_push`, `ring_pop` and `ring_peek`; it is suitable for kernel and
@@ -1405,12 +1467,13 @@ emits C from the already-checked AST.
 | `editors/vscode/` | VS Code syntax highlighting, language configuration and snippets |
 | `selfhost/lexer.fnc` | Fennec-written lexer (start of the self-hosted compiler) |
 | `selfhost/parser.fnc` | Fennec-written recursive-descent parser reporting token/statement counters and first error line |
-| `lib/` | Fennec standard-library modules (`str.fnc`, `map.fnc`, `vec.fnc`, `string.fnc`, `path.fnc`, `io.fnc`, `ring.fnc`, `hex.fncx`, `crc.fncx`, `sha512.fncx`, `ed25519.fncx`, `arch_arm.fncx`, `arch_rv32.fncx`, ...) and the reference `modbus.fncx` / `modbus_ascii.fncx` / `ota.fncx` / `ota_ed25519.fncx` / `framing.fncx` / `modbus_stream.fncx` / `isotp.fncx` components |
+| `lib/` | Fennec standard-library modules (`str.fnc`, `map.fnc`, `vec.fnc`, `string.fnc`, `path.fnc`, `io.fnc`, `ring.fnc`, `bytes.fncx`, `hex.fncx`, `crc.fncx`, `sha512.fncx`, `ed25519.fncx`, `arch_arm.fncx`, `arch_rv32.fncx`, ...) and the reference `modbus.fncx` / `modbus_ascii.fncx` / `ota.fncx` / `ota_ed25519.fncx` / `framing.fncx` / `modbus_stream.fncx` / `isotp.fncx` components |
 | `examples/industrial_bridge/` | Kernel-profile SLIP/RTU <-> Modbus TCP gateway component |
 | `examples/modbus_gateway/` | Kernel-profile single-slave RS-485 Modbus RTU <-> Modbus TCP gateway state machine |
 | `examples/ota_updater/` | Kernel-profile streaming FOTA upload with incremental CRC-32, framing integration, policy checks, A/B staging and central boot decision helper |
 | `examples/cortex_m_app/` | External Cortex-M3 QEMU project with its own BSP, startup, linker and generated kernel libraries |
 | `examples/cortex_m_ota/` | External Cortex-M3 QEMU secure-OTA project: signed policy over ISO-TP/COBS/SLIP, OtaAB/OtaBoot power-loss cuts and rollback |
+| `examples/cortex_m_cmake/` | CMake Cortex-M3 QEMU project generating gateway/updater kernel libraries and exercising Modbus/OTA UART traffic with a simulated peer |
 | `test.fnc`, `examples/` | Sample programs |
 | `targets/` | Bare-metal startup, linker scripts and UART/exit support per target |
 | `tests/cases/` | Golden tests (compile + run + compare output) |
@@ -1435,10 +1498,12 @@ emits C from the already-checked AST.
 | `tests/ota_isotp/` | End-to-end OTA over ISO-TP host combining classic CAN/COBS and CAN FD/SLIP links with flow control, framing, policy and A/B staging |
 | `tests/arch_arm/`, `tests/arch_rv32/` | Architecture wrapper compile and QEMU tests (WFI is compile-only) |
 | `tests/asm_external/` | `extern "C"` plus external `.S` link and QEMU tests for Cortex-M3 and RV32 |
-| `tests/targets/` | Bare-metal cross-compile + QEMU test program |
-| `tests/kernel/` | Kernel-profile library + C host tests (Modbus, Modbus ASCII, OTA, framing, ISO-TP, CRC, atomics) |
+| `tests/targets/` | Bare-metal cross-compile + QEMU test program and target-aware `lib`/`build` validation fixtures |
+| `tests/kernel/` | Kernel-profile library + C host tests (Modbus, Modbus ASCII, OTA, framing, ISO-TP, CRC, bytes, atomics) |
 | `tests/kernel_negative/` | Features rejected by `fennec lib --kernel` |
-| `tests/negative/` | Programs that must be rejected (or abort at run time) |
+| `tests/negative/` | Programs that must be rejected (or abort at run time), including destructuring pattern errors |
+| `tests/bytes/` | Allocation-free byte-slice module C host and expected output |
+| `tests/compiler_fuzz/` | Deterministic compiler fuzz harness and generated-program property checks |
 
 ## Status
 
@@ -1446,7 +1511,11 @@ Fennec is an early but usable language. Implemented and tested:
 
 - sized numeric types (`i8`..`u64`, `f32`/`f64`, `bool`), `string`
 - functions, `if`/`while`/`for`, recursion
-- `for x in array|slice`, and `if let` / `while let` on `Result`
+- `for x in array|slice`, and `if let` / `while let` on `Result` with nested
+  struct/array payload patterns
+- struct and array destructuring in `let`, `if let`, `while let` and
+  `Ok(...)`/`Err(...)` match arms, with renaming, `_` wildcards, nested
+  patterns and duplicate/type/length checks
 - fixed-size arrays with run-time bounds checks, and `slice<T>` views
 - structs (dependency-ordered), enums, and exhaustive `match` with guards
 - slice/string lifetime checks that reject returning or storing local slices
@@ -1466,8 +1535,12 @@ Fennec is an early but usable language. Implemented and tested:
   no libc fallback, and a weak `fennec_kernel_panic` hook
 - `fennec check` for parse/type-check-only editor and CI workflows, plus a
   VS Code grammar/snippet extension in `editors/vscode/`
-- allocation-free `lib/ring.fnc` and additional standard modules (`vec`,
-  `string`, `path`, `io`) alongside `str`, `map` and `hex`
+- allocation-free `lib/ring.fnc`, `lib/bytes.fncx` and additional standard
+  modules (`vec`, `string`, `path`, `io`) alongside `str`, `map` and `hex`
+- target-aware inline-asm validation for `fennec check --target`,
+  `fennec lib --target`, `fennec build --target` and the `target` key in
+  `fennec.toml`, sharing the same `cortex-m3`/`riscv32` constraint profiles as
+  `fennec cross`
 - multiple source files via `-o` or `fennec.toml` (`fennec build`)
 - recursive module imports (`import lib.util`, `import "lib/util"`), with
   module-only `.fncx` files preferred over `.fnc` and forbidden from defining
@@ -1548,6 +1621,12 @@ Fennec is an early but usable language. Implemented and tested:
   one kernel library for Ed25519-signed policy verification over classic CAN
   COBS and CAN FD SLIP ISO-TP, OtaAB staging, trial/confirm/rollback boot
   decisions and byte-level power-loss cuts under QEMU
+- CMake Cortex-M3 integration project (`examples/cortex_m_cmake/`) generating
+  gateway and updater kernel libraries, linking them with an external BSP and
+  running Modbus/OTA UART traffic with a simulated peer under QEMU
+- deterministic compiler fuzz/property harness (`tests/compiler_fuzz/`) driving
+  lexer, parser and semantic checks over generated and mutated programs, with
+  ASan/UBSan runs in Linux CI
 - generated-C quality gate (`tools/fennec_tools.py c-quality`) checking
   deterministic kernel C/header output, `#line` mappings, strict host
   compilation and ASan/UBSan compilation
@@ -1557,22 +1636,23 @@ Fennec is an early but usable language. Implemented and tested:
   `fennec lib`, `fennec cross`
 
 Test suites: `tests/run.ps1` (golden outputs, the static-library link test,
-deterministic fuzz tests, bare-metal QEMU targets when the cross tools are
-installed, 6 minimal freestanding library tests, 9 kernel-profile library tests,
-architecture wrapper and external `.S` QEMU tests, the external
-`cortex_m_app` and `cortex_m_ota` QEMU projects, 16 generated-C quality checks,
-5 target-aware inline-asm validation checks,
-and the industrial bridge, Modbus gateway, Modbus ASCII, OTA updater, ISO-TP,
-OTA installer and OTA-over-ISO-TP tests) and `tests/negative.ps1` (rejected
-programs, run-time checks, kernel-profile rejections and the diagnostic excerpt
-check), or `fennec test`. Current baseline: 126 positive checks, 110 negative
-checks and 10 Python tool tests passing. CI also builds and tests with Clang on
-Linux and runs both external Cortex-M3 projects through their `Makefile`s on
-Linux.
+deterministic component fuzz tests, bare-metal QEMU targets when the cross
+tools are installed, 6 minimal freestanding library tests, 10 kernel-profile
+library tests, architecture wrapper and external `.S` QEMU tests, the external
+`cortex_m_app`, `cortex_m_ota` and CMake `cortex_m_cmake` QEMU projects, 17
+generated-C quality checks, 5 target-aware inline-asm validation checks, 8
+target-aware `lib`/`build` validation checks, the deterministic compiler
+fuzz/property checks, and the industrial bridge, Modbus gateway, Modbus ASCII,
+OTA updater, ISO-TP, OTA installer and OTA-over-ISO-TP tests) and
+`tests/negative.ps1` (rejected programs, destructuring and run-time checks,
+kernel-profile rejections and the diagnostic excerpt check), or `fennec test`.
+Current baseline: 140 positive checks, 123 negative checks and 10 Python tool
+tests passing. CI also builds and tests with Clang on Linux, runs the compiler
+and component fuzz harnesses under ASan/UBSan, and runs the external Cortex-M3
+projects through their `Makefile`/CMake builds on Linux.
 
 Still planned:
 
-- richer patterns (struct/array destructuring, nested patterns)
 - a richer standard library (`String`, dynamic arrays and collections beyond
   the current fixed `Buffer`/`Map`/`I64Vec`/`String` modules)
 - broader target-specific `asm` constraint profiles and operand shapes beyond

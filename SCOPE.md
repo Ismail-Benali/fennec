@@ -27,9 +27,15 @@ Fennec is not:
 The compiler and runtime are designed to provide the following properties for
 safe Fennec code (that is, code outside `unsafe` and without `extern` calls):
 
-- type checking before C emission;
+- type checking before C emission, including struct/array destructuring
+  pattern checks (field existence, struct type, array length, duplicate names
+  and duplicate fields) with no reference bindings;
 - bounds, null, division-by-zero, shift-count, and signed-overflow checks at
   run time in the generated executable runtime;
+- target-aware inline-asm constraint validation for the `cortex-m3` and
+  `riscv32` profiles through `fennec check`, `fennec lib`, `fennec build` and
+  `fennec cross` (template instructions, memory effects and clobbers remain
+  the target toolchain's responsibility);
 - lexical borrow checking for `ref<T>` and `refmut<T>`, including local loans,
   disjoint struct-field loans, short-lived reborrows, and non-escaping
   restrictions;
@@ -88,13 +94,15 @@ The following are explicitly not guaranteed:
 - Full functional correctness of a protocol implementation. Fuzzers and host
   tests increase confidence for the covered inputs and invariants; they are
   not a proof and do not replace interoperability, conformance, and security
-  testing on the target.
+  testing on the target. The same applies to the compiler fuzz/property
+  harness in `tests/compiler_fuzz/`.
 - The correctness of the host C compiler, linker, startup files, or linker
   scripts. Fennec trusts the selected C toolchain (GCC or Clang) and the
   target package. The QEMU startup/BSP files under `targets/`,
-  `examples/cortex_m_app/` and `examples/cortex_m_ota/` are reference
-  integration material, not vendor board ports, pin/clock configuration, or
-  production BSPs.
+  `examples/cortex_m_app/`, `examples/cortex_m_ota/` and
+  `examples/cortex_m_cmake/` (which reuses the `cortex_m_app` BSP) are
+  reference integration material, not vendor board ports, pin/clock
+  configuration, real UART hardware or production BSPs.
 - Target execution, hardware timing, and target sanitizer behavior inferred
   from `c-quality` or hosted ASan/UBSan runs. Those checks compile or run
   generated C on the host and do not replace target testing.
@@ -159,9 +167,12 @@ For a component intended for production:
 - For C integration: compile one translation unit including the generated
   headers, check struct sizes and alignment with static assertions, and test
   every exported symbol from C. Build and run the external
-  `examples/cortex_m_app/` and `examples/cortex_m_ota/` projects (or equivalent
-  projects for the real target) to verify the generated libraries against an
-  independent BSP, startup file and linker script.
+  `examples/cortex_m_app/`, `examples/cortex_m_ota/` and
+  `examples/cortex_m_cmake/` projects (or equivalent projects for the real
+  target) to verify the generated libraries against an independent BSP,
+  startup file and linker script. Apply the matching `--target` check to
+  `fennec check`, `fennec lib`, `fennec build` or `fennec cross` whenever
+  inline `asm` is present.
 
 ## 6. Status
 

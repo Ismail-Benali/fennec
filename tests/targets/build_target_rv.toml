@@ -1,0 +1,5 @@
+sources = ["build_target.fnc"]
+cc = "gcc"
+target = "riscv32"
+output = "build_target_rv.c"
+exe = "build_target_rv.exe"

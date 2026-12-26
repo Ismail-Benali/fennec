@@ -541,7 +541,71 @@ static Stmt **parse_block(P *p, int *out_n);
 static Stmt *parse_if(P *p, Token *if_tok);
 static Stmt *parse_statement(P *p);
 
-static void parse_result_pattern(P *p, int *kind, char **bind) {
+static Pattern *new_pattern(PatternKind kind, int line) {
+    Pattern *pat = (Pattern *)xmalloc(sizeof(Pattern));
+    memset(pat, 0, sizeof(*pat));
+    pat->kind = kind;
+    pat->line = line;
+    return pat;
+}
+
+static void push_pattern(Pattern ***items, int *n, Pattern *pat) {
+    *items = (Pattern **)xrealloc(*items, sizeof(Pattern *) * (size_t)(*n + 1));
+    (*items)[(*n)++] = pat;
+}
+
+static Pattern *parse_pattern(P *p) {
+    Token *t = cur(p);
+    if (match(p, TK_LBRACKET)) {
+        Pattern *pat = new_pattern(PAT_ARRAY, t->line);
+        if (check(p, TK_RBRACKET))
+            fennec_error(t->line, t->col, p->file,
+                         "array pattern needs at least one element");
+        for (;;) {
+            push_pattern(&pat->elems, &pat->nelems, parse_pattern(p));
+            if (!match(p, TK_COMMA)) break;
+            if (check(p, TK_RBRACKET)) break;
+        }
+        expect(p, TK_RBRACKET, "']'");
+        return pat;
+    }
+    if (check(p, TK_IDENT)) {
+        Token *id = advance(p);
+        if (match(p, TK_LBRACE)) {
+            Pattern *pat = new_pattern(PAT_STRUCT, id->line);
+            pat->name = id->text;
+            while (!check(p, TK_RBRACE) && !check(p, TK_EOF)) {
+                Token *fn = expect(p, TK_IDENT, "a struct field name");
+                Pattern *sub = NULL;
+                if (match(p, TK_COLON)) {
+                    sub = parse_pattern(p);
+                } else if (!strcmp(fn->text, "_")) {
+                    fennec_error(fn->line, fn->col, p->file,
+                                 "'_' cannot be a field name");
+                } else {
+                    sub = new_pattern(PAT_IDENT, fn->line);
+                    sub->name = fn->text;
+                }
+                pat->fields = (PatternField *)xrealloc(
+                    pat->fields, sizeof(PatternField) * (size_t)(pat->nfields + 1));
+                pat->fields[pat->nfields].name = fn->text;
+                pat->fields[pat->nfields].pattern = sub;
+                pat->nfields++;
+                if (!match(p, TK_COMMA)) break;
+            }
+            expect(p, TK_RBRACE, "'}'");
+            return pat;
+        }
+        if (!strcmp(id->text, "_")) return new_pattern(PAT_WILD, id->line);
+        Pattern *pat = new_pattern(PAT_IDENT, id->line);
+        pat->name = id->text;
+        return pat;
+    }
+    fennec_error(t->line, t->col, p->file, "expected a binding pattern");
+    return NULL;
+}
+
+static void parse_result_pattern(P *p, int *kind, Pattern **bind) {
     if (!(check(p, TK_IDENT) &&
           (!strcmp(cur(p)->text, "Ok") || !strcmp(cur(p)->text, "Err"))))
         fennec_error(cur(p)->line, cur(p)->col, p->file,
@@ -550,11 +614,7 @@ static void parse_result_pattern(P *p, int *kind, char **bind) {
     *kind = (!strcmp(kw->text, "Ok")) ? 1 : 2;
     *bind = NULL;
     if (match(p, TK_LPAREN)) {
-        if (check(p, TK_IDENT) && !strcmp(cur(p)->text, "_")) {
-            advance(p);
-        } else {
-            *bind = expect(p, TK_IDENT, "a binding name")->text;
-        }
+        *bind = parse_pattern(p);
         expect(p, TK_RPAREN, "')'");
     }
 }
@@ -662,7 +722,9 @@ static Stmt *parse_statement(P *p) {
 
     if (match(p, TK_LET)) {
         s = new_stmt(ST_LET, t->line);
-        s->u.let.name = expect(p, TK_IDENT, "a variable name")->text;
+        s->u.let.pattern = parse_pattern(p);
+        if (s->u.let.pattern->kind == PAT_IDENT)
+            s->u.let.name = s->u.let.pattern->name;
         if (match(p, TK_COLON))
             s->u.let.decl = parse_type(p);
         expect(p, TK_ASSIGN, "'='");

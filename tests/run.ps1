@@ -482,7 +482,9 @@ $kernelCases = @(
     @{ name = "kernel_modbus_ascii"; stem = "modbus_ascii"; src = (Join-Path $proj "lib/modbus_ascii.fncx");
        host = (Join-Path $root "modbus_ascii/host.c"); expected = (Join-Path $root "modbus_ascii/host.expected") },
     @{ name = "kernel_crc"; stem = "crc"; src = (Join-Path $proj "lib/crc.fncx");
-       host = (Join-Path $root "crc/host.c"); expected = (Join-Path $root "crc/host.expected") }
+       host = (Join-Path $root "crc/host.c"); expected = (Join-Path $root "crc/host.expected") },
+    @{ name = "kernel_bytes"; stem = "bytes"; src = (Join-Path $proj "lib/bytes.fncx");
+       host = (Join-Path $root "bytes/host.c"); expected = (Join-Path $root "bytes/host.expected") }
 )
 foreach ($kc in $kernelCases) {
     $lib = Join-Path $kdir ($kc.stem + ".a")
@@ -1345,12 +1347,81 @@ if (-not (Get-Command arm-none-eabi-gcc -ErrorAction SilentlyContinue)) {
     }
 }
 
+# External Cortex-M3 CMake project: toolchain file, custom commands that run
+# Fennec to generate kernel libraries, UART transport and QEMU execution.
+$cmakeCmd = Get-Command cmake -ErrorAction SilentlyContinue
+if (-not $cmakeCmd) {
+    Write-Host "skip cortex_m_cmake (cmake not found)"
+} elseif (-not (Get-Command arm-none-eabi-gcc -ErrorAction SilentlyContinue)) {
+    Write-Host "skip cortex_m_cmake (arm-none-eabi-gcc not found)"
+} elseif (-not (Get-Command qemu-system-arm -ErrorAction SilentlyContinue)) {
+    Write-Host "skip cortex_m_cmake (qemu-system-arm not found)"
+} else {
+    $cmsrc = Join-Path $proj "examples/cortex_m_cmake"
+    $cmdst = Join-Path $build "cortex_m_cmake"
+    $cmtcf = (Resolve-Path -LiteralPath (Join-Path $cmsrc "cmake/arm-none-eabi.cmake")).Path
+    $cmfennec = (Resolve-Path -LiteralPath $fennec).Path
+    $cmgen = @()
+    $cmninja = Get-Command ninja -ErrorAction SilentlyContinue
+    $cmmake = Get-Command make -ErrorAction SilentlyContinue
+    $cmmignw = Get-Command mingw32-make -ErrorAction SilentlyContinue
+    if ($cmninja) {
+        $cmgen = @("-G", "Ninja", ("-DCMAKE_MAKE_PROGRAM=" + $cmninja.Source))
+    } elseif ($exeExt -eq "" -and $cmmake) {
+        $cmgen = @("-G", "Unix Makefiles", ("-DCMAKE_MAKE_PROGRAM=" + $cmmake.Source))
+    } elseif ($cmmignw) {
+        $cmgen = @("-G", "MinGW Makefiles", ("-DCMAKE_MAKE_PROGRAM=" + $cmmignw.Source))
+    }
+    if ($cmgen.Count -eq 0) {
+        Write-Host "skip cortex_m_cmake (no supported build tool found)"
+    } else {
+        $cmargs = @("-S", $cmsrc, "-B", $cmdst) + $cmgen + @(("-DCMAKE_TOOLCHAIN_FILE=" + $cmtcf), ("-DFENNEC=" + $cmfennec))
+        $prevPref = $ErrorActionPreference
+        $ErrorActionPreference = "Continue"
+        $cmcfglog = & $cmakeCmd.Source @cmargs 2>&1 | Out-String
+        $cmcfgret = $LASTEXITCODE
+        $ErrorActionPreference = $prevPref
+        if ($cmcfgret -ne 0) {
+            Write-Host "FAIL cortex_m_cmake (configure): $cmcfglog"
+            $fail++
+        } else {
+            $prevPref = $ErrorActionPreference
+            $ErrorActionPreference = "Continue"
+            $cmbuildlog = & $cmakeCmd.Source --build $cmdst 2>&1 | Out-String
+            $cmbuildret = $LASTEXITCODE
+            $ErrorActionPreference = $prevPref
+            if ($cmbuildret -ne 0) {
+                Write-Host "FAIL cortex_m_cmake (build): $cmbuildlog"
+                $fail++
+            } else {
+                $cmelf = Join-Path $cmdst "app.elf"
+                $cmqargs = @("-M", "lm3s6965evb", "-display", "none", "-serial", "stdio", "-monitor", "none", "-semihosting-config", "enable=on,target=native", "-kernel", $cmelf)
+                $actual = Normalize (& qemu-system-arm @cmqargs 2>&1 | Out-String)
+                $qexit = $LASTEXITCODE
+                $expected = Normalize (Get-Content -LiteralPath (Join-Path $cmsrc "expected.txt") -Raw)
+                if ($qexit -ne 0) {
+                    Write-Host "FAIL cortex_m_cmake (qemu exit $qexit)"
+                    $fail++
+                } elseif ($actual -ne $expected) {
+                    Write-Host "FAIL cortex_m_cmake (output mismatch)"
+                    Write-Host "  expected: '$expected'"
+                    Write-Host "  actual:   '$actual'"
+                    $fail++
+                } else {
+                    Write-Host "ok   cortex_m_cmake"
+                    $pass++
+                }
+            }
+        }
+    }
+}
+
 # Generated kernel C quality gate: deterministic output, #line mappings,
 # strict warnings and ASan/UBSan compilation.
 $qualityFiles = @(
     "lib/modbus.fncx", "lib/ota.fncx", "lib/framing.fncx",
     "lib/modbus_stream.fncx", "lib/isotp.fncx", "lib/sha256.fncx",
-    "lib/modbus_ascii.fncx", "lib/crc.fncx", "lib/sha512.fncx",
+    "lib/modbus_ascii.fncx", "lib/crc.fncx", "lib/bytes.fncx", "lib/sha512.fncx",
     "lib/ed25519.fncx", "lib/ota_ed25519.fncx", "tests/kernel/atomics.fncx",
     "examples/industrial_bridge/bridge.fncx",
     "examples/modbus_gateway/gateway.fncx",
@@ -1416,6 +1487,123 @@ if ($crossRejectCode -ne 0 -and $crossRejectOut -match "not allowed for target '
 } else {
     Write-Host "FAIL asm_target_cross_reject: $crossRejectOut"
     $fail++
+}
+
+# Target-aware library and build validation: --target and fennec.toml target
+# must gate inline asm at the semantic layer before C generation.
+$tvdir = Join-Path $build "target_validation"
+New-Item -ItemType Directory -Path $tvdir -Force | Out-Null
+Copy-Item -LiteralPath (Join-Path $proj "tests/targets/build_target.fnc") -Destination $tvdir
+Copy-Item -LiteralPath (Join-Path $proj "tests/targets/build_target.toml") -Destination $tvdir
+Copy-Item -LiteralPath (Join-Path $proj "tests/targets/build_target_rv.toml") -Destination $tvdir
+$targetFixtureCC = if (Get-Command gcc -ErrorAction SilentlyContinue) { "gcc" } else { $hostcc }
+$targetValidationCases = @(
+    @{ Name = "target_lib_arm_ok"; Reject = $false; Args = @("lib", (Join-Path $proj "tests/targets/asm_target_lib.fnxc"), "--target", "cortex-m3", "--cc", $targetFixtureCC, "-o", (Join-Path $tvdir "asm_arm.a")) },
+    @{ Name = "target_lib_rv32_bad"; Reject = $true; Args = @("lib", (Join-Path $proj "tests/targets/asm_target_lib.fnxc"), "--target", "riscv32", "--cc", $targetFixtureCC, "-o", (Join-Path $tvdir "asm_rv_bad.a")) },
+    @{ Name = "target_lib_unknown"; Reject = $true; Args = @("lib", (Join-Path $proj "tests/targets/asm_target_lib.fnxc"), "--target", "bogus", "-o", (Join-Path $tvdir "asm_bogus.a")) },
+    @{ Name = "target_build_arm_ok"; Reject = $false; Args = @("build", (Join-Path $tvdir "build_target.toml")) },
+    @{ Name = "target_build_rv32_bad"; Reject = $true; Args = @("build", (Join-Path $tvdir "build_target_rv.toml")) },
+    @{ Name = "target_build_override_bad"; Reject = $true; Args = @("build", (Join-Path $tvdir "build_target.toml"), "--target", "riscv32") },
+    @{ Name = "target_build_override_ok"; Reject = $false; Args = @("build", (Join-Path $tvdir "build_target_rv.toml"), "--target", "cortex-m3") }
+)
+foreach ($tvc in $targetValidationCases) {
+    $prevPref = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    $tvArgs = $tvc.Args
+    $tvout = & $fennec @tvArgs 2>&1 | Out-String
+    $tvexec = $LASTEXITCODE
+    $ErrorActionPreference = $prevPref
+    if (($tvc.Reject -and $tvexec -eq 0) -or (-not $tvc.Reject -and $tvexec -ne 0)) {
+        Write-Host "FAIL $($tvc.Name): $tvout"
+        $fail++
+    } else {
+        Write-Host "ok   $($tvc.Name)"
+        $pass++
+    }
+}
+$prevPref = $ErrorActionPreference
+$ErrorActionPreference = "Continue"
+& (Join-Path $tvdir "build_target.exe") | Out-Null
+$tvrun = $LASTEXITCODE
+$ErrorActionPreference = $prevPref
+if ($tvrun -ne 0) {
+    Write-Host "FAIL target_build_arm_run (exit $tvrun)"
+    $fail++
+} else {
+    Write-Host "ok   target_build_arm_run"
+    $pass++
+}
+
+# Compiler robustness: deterministic token/byte mutation fuzzer over
+# lexer/parser/semantic passes, built against the compiler sources.
+$fuzzdir = Join-Path $build "compiler_fuzz"
+New-Item -ItemType Directory -Path $fuzzdir -Force | Out-Null
+$fuzzExtra = @("-std=c11", "-O1", "-g", "-Wall", "-Wextra", "-I", $proj)
+$cc = & $hostcc @fuzzExtra -Dmain=fennec_cli_main -c (Join-Path $proj "fennec_compiler.c") -o (Join-Path $fuzzdir "compiler_cli.o") 2>&1
+$fuzzok = ($LASTEXITCODE -eq 0 -and -not $cc)
+$fuzzobjs = @((Join-Path $fuzzdir "compiler_cli.o"))
+if ($fuzzok) {
+    foreach ($unit in @("fennec_lexer", "fennec_parser", "fennec_semantic", "fennec_codegen")) {
+        $obj = Join-Path $fuzzdir ($unit + ".o")
+        $cc = & $hostcc @fuzzExtra -c (Join-Path $proj ($unit + ".c")) -o $obj 2>&1
+        if ($LASTEXITCODE -ne 0 -or $cc) {
+            $fuzzok = $false
+            Write-Host "FAIL compiler_fuzz_build ($unit): $cc"
+            break
+        }
+        $fuzzobjs += $obj
+    }
+    if ($fuzzok) {
+        $cc = & $hostcc @fuzzExtra -c (Join-Path $root "compiler_fuzz/fuzz.c") -o (Join-Path $fuzzdir "fuzz.o") 2>&1
+        if ($LASTEXITCODE -ne 0 -or $cc) {
+            $fuzzok = $false
+            Write-Host "FAIL compiler_fuzz_build (fuzz.c): $cc"
+        } else {
+            $fuzzobjs += (Join-Path $fuzzdir "fuzz.o")
+            $cc = & $hostcc @fuzzExtra @fuzzobjs -o (Join-Path $fuzzdir "fuzz$exeExt") -lm 2>&1
+            if ($LASTEXITCODE -ne 0 -or $cc) {
+                $fuzzok = $false
+                Write-Host "FAIL compiler_fuzz_build (link): $cc"
+            }
+        }
+    }
+}
+if ($fuzzok) {
+    $fuzzSeeds = @(
+        (Join-Path $root "cases/struct_order.fnc"), (Join-Path $root "cases/destructure.fnc"),
+        (Join-Path $root "cases/borrow.fnc"), (Join-Path $root "cases/result_match.fnc"),
+        (Join-Path $root "cases/asm_multi.fnc"), (Join-Path $root "cases/borrow_loops_match.fnc"),
+        (Join-Path $root "cases/match_range.fnc")
+    )
+    $fuzzexe = Join-Path $fuzzdir "fuzz$exeExt"
+    $factual = Normalize (& $fuzzexe 2000 @fuzzSeeds 2>&1 | Out-String)
+    $fexpected = Normalize (Get-Content -LiteralPath (Join-Path $root "compiler_fuzz/fuzz.expected") -Raw)
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "FAIL compiler_fuzz (exit $LASTEXITCODE): $factual"
+        $fail++
+    } elseif ($factual -ne $fexpected) {
+        Write-Host "FAIL compiler_fuzz (output mismatch)"
+        Write-Host "  expected: '$fexpected'"
+        Write-Host "  actual:   '$factual'"
+        $fail++
+    } else {
+        Write-Host "ok   compiler_fuzz"
+        $pass++
+    }
+} else {
+    $fail++
+}
+
+# Property tests: generate deterministic safe programs and require strict C
+# compilation. Uses gcc and, where installed, clang.
+$fennecAbs = (Resolve-Path -LiteralPath $fennec).Path
+$propOut = & python (Join-Path $root "compiler_fuzz/property.py") --fennec $fennecAbs --iterations 32 --work (Join-Path $build "compiler_property") 2>&1 | Out-String
+if ($LASTEXITCODE -ne 0 -or $propOut -notmatch "compiler property ok programs=32") {
+    Write-Host "FAIL compiler_property: $propOut"
+    $fail++
+} else {
+    Write-Host "ok   compiler_property"
+    $pass++
 }
 
 Write-Host ""

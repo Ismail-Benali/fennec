@@ -2303,9 +2303,106 @@ static void check_array_literal_against(Ctx *c, Expr *init, Type *target) {
     init->vtype = target;
 }
 
+static void collect_pattern_names(Pattern *pat, char ***names, int *n) {
+    if (!pat || pat->kind == PAT_WILD) return;
+    if (pat->kind == PAT_IDENT) {
+        *names = (char **)xrealloc(*names, sizeof(char *) * (size_t)(*n + 1));
+        (*names)[(*n)++] = pat->name;
+        return;
+    }
+    if (pat->kind == PAT_STRUCT) {
+        for (int i = 0; i < pat->nfields; i++)
+            collect_pattern_names(pat->fields[i].pattern, names, n);
+        return;
+    }
+    if (pat->kind == PAT_ARRAY)
+        for (int i = 0; i < pat->nelems; i++)
+            collect_pattern_names(pat->elems[i], names, n);
+}
+
+static void check_pattern_duplicates(Ctx *c, Pattern *pat) {
+    char **names = NULL;
+    int n = 0;
+    collect_pattern_names(pat, &names, &n);
+    for (int i = 0; i < n; i++)
+        for (int j = 0; j < i; j++)
+            if (!strcmp(names[i], names[j]))
+                fennec_error(pat->line, 1, c->file,
+                             "duplicate binding '%s' in pattern", names[i]);
+    free(names);
+}
+
+static void bind_pattern(Ctx *c, Pattern *pat, Type *subject,
+                         int prov_local, int prov_arena) {
+    if (!pat) return;
+    check_pattern_duplicates(c, pat);
+    pat->type = subject;
+    switch (pat->kind) {
+        case PAT_WILD:
+            return;
+        case PAT_IDENT: {
+            if (is_ref_kind(subject))
+                fennec_error(pat->line, 1, c->file,
+                             "pattern binding '%s' cannot bind a reference", pat->name);
+            Sym *ns = sym_add(c, pat->name, subject, pat->line);
+            ns->prov_local = prov_local & (PROV_LOCAL_SLICE | PROV_PARAM_SLICE);
+            ns->prov_arena = prov_arena;
+            return;
+        }
+        case PAT_STRUCT: {
+            StructDef *sd = find_struct(c, pat->name);
+            if (!sd)
+                fennec_error(pat->line, 1, c->file,
+                             "unknown struct '%s' in pattern", pat->name);
+            if (subject->kind != TY_STRUCT)
+                fennec_error(pat->line, 1, c->file,
+                             "struct pattern '%s' needs a struct value, got %s",
+                             pat->name, type_display(subject));
+            if (strcmp(pat->name, subject->name) != 0)
+                fennec_error(pat->line, 1, c->file,
+                             "struct pattern '%s' does not match subject type %s",
+                             pat->name, type_display(subject));
+            for (int i = 0; i < pat->nfields; i++) {
+                for (int j = 0; j < i; j++)
+                    if (!strcmp(pat->fields[i].name, pat->fields[j].name))
+                        fennec_error(pat->line, 1, c->file,
+                                     "duplicate field '%s' in struct pattern",
+                                     pat->fields[i].name);
+                int fi = -1;
+                for (int j = 0; j < sd->nfields; j++)
+                    if (!strcmp(sd->fields[j].name, pat->fields[i].name)) {
+                        fi = j;
+                        break;
+                    }
+                if (fi < 0)
+                    fennec_error(pat->line, 1, c->file,
+                                 "struct %s has no field '%s'",
+                                 sd->name, pat->fields[i].name);
+                bind_pattern(c, pat->fields[i].pattern, sd->fields[fi].type,
+                             prov_local, prov_arena);
+            }
+            return;
+        }
+        case PAT_ARRAY:
+            if (subject->kind != TY_ARRAY)
+                fennec_error(pat->line, 1, c->file,
+                             "array pattern needs an array value, got %s",
+                             type_display(subject));
+            if (pat->nelems != subject->len)
+                fennec_error(pat->line, 1, c->file,
+                             "array pattern has %d element(s), expected %d",
+                             pat->nelems, subject->len);
+            for (int i = 0; i < pat->nelems; i++)
+                bind_pattern(c, pat->elems[i], subject->elem, prov_local, prov_arena);
+            return;
+    }
+}
+
 static void check_stmt(Ctx *c, Stmt *s) {
     switch (s->kind) {
         case ST_LET: {
+            Pattern *pat = s->u.let.pattern;
+            int ident_pat = !pat || pat->kind == PAT_IDENT;
             Type *decl = s->u.let.decl ? resolve_type(c, s->u.let.decl, s->line) : NULL;
             int ref_loan = -1;
             if (decl && decl->kind == TY_VOID)
@@ -2325,20 +2422,33 @@ static void check_stmt(Ctx *c, Stmt *s) {
                     } else if (!assignable(decl, it)) {
                         fennec_error(s->line, 1, c->file,
                                      "cannot initialise '%s' (%s) with %s",
-                                     s->u.let.name, type_display(decl), type_display(it));
+                                     ident_pat ? s->u.let.name : "pattern",
+                                     type_display(decl), type_display(it));
                     }
                 } else {
                     if (it->kind == TY_VOID)
                         fennec_error(s->line, 1, c->file,
-                                     "cannot initialise '%s' with void", s->u.let.name);
+                                     "cannot initialise '%s' with void",
+                                     ident_pat ? s->u.let.name : "pattern");
                     if (it->kind == TY_ARRAY)
                         fennec_error(s->line, 1, c->file,
-                                     "array literal needs a type annotation");
+                                     "array pattern needs a type annotation");
                     if (it->kind == TY_NULL)
                         fennec_error(s->line, 1, c->file,
                                      "'null' needs a pointer type annotation");
                     decl = it;
                 }
+            }
+            if (!ident_pat) {
+                if (is_ref_kind(decl))
+                    fennec_error(s->line, 1, c->file,
+                                 "destructuring patterns cannot bind references");
+                s->u.let.decl = decl;
+                bind_pattern(c, pat, decl,
+                             s->u.let.init->prov_local & (PROV_LOCAL_SLICE | PROV_PARAM_SLICE),
+                             s->u.let.init->prov_arena);
+                clear_temp_loans(c);
+                break;
             }
             if (is_ref_kind(decl)) {
                 Expr *init = s->u.let.init;
@@ -2400,13 +2510,10 @@ static void check_stmt(Ctx *c, Stmt *s) {
                                  "'if let' needs a Result value");
                 int mark = c->nsyms;
                 c->block_depth++;
-                if (s->u.iff.let_bind) {
-                    Sym *bn = sym_add(c, s->u.iff.let_bind,
-                                      s->u.iff.let_kind == 1 ? rt->elem : rt->err, s->line);
-                    bn->prov_local = s->u.iff.let_expr->prov_local &
-                                     (PROV_LOCAL_SLICE | PROV_PARAM_SLICE);
-                    bn->prov_arena = s->u.iff.let_expr->prov_arena;
-                }
+                bind_pattern(c, s->u.iff.let_bind,
+                             s->u.iff.let_kind == 1 ? rt->elem : rt->err,
+                             s->u.iff.let_expr->prov_local,
+                             s->u.iff.let_expr->prov_arena);
                 for (int i = 0; i < s->u.iff.then_n; i++)
                     check_stmt(c, s->u.iff.then_body[i]);
                 c->block_depth--;
@@ -2431,13 +2538,10 @@ static void check_stmt(Ctx *c, Stmt *s) {
                                  "'while let' needs a Result value");
                 int mark = c->nsyms;
                 c->block_depth++;
-                if (s->u.wh.let_bind) {
-                    Sym *bn = sym_add(c, s->u.wh.let_bind,
-                                      s->u.wh.let_kind == 1 ? rt->elem : rt->err, s->line);
-                    bn->prov_local = s->u.wh.let_expr->prov_local &
-                                     (PROV_LOCAL_SLICE | PROV_PARAM_SLICE);
-                    bn->prov_arena = s->u.wh.let_expr->prov_arena;
-                }
+                bind_pattern(c, s->u.wh.let_bind,
+                             s->u.wh.let_kind == 1 ? rt->elem : rt->err,
+                             s->u.wh.let_expr->prov_local,
+                             s->u.wh.let_expr->prov_arena);
                 c->loop_depth++;
                 for (int i = 0; i < s->u.wh.n; i++)
                     check_stmt(c, s->u.wh.body[i]);
@@ -2546,13 +2650,10 @@ static void check_stmt(Ctx *c, Stmt *s) {
                     }
                     int mark = c->nsyms;
                     c->block_depth++;
-                    if (arm->bind) {
-                        Sym *mb = sym_add(c, arm->bind,
-                                          arm->result_kind == 1 ? st->elem : st->err, s->line);
-                        mb->prov_local = s->u.match.subject->prov_local &
-                                         (PROV_LOCAL_SLICE | PROV_PARAM_SLICE);
-                        mb->prov_arena = s->u.match.subject->prov_arena;
-                    }
+                    bind_pattern(c, arm->bind,
+                                 arm->result_kind == 1 ? st->elem : st->err,
+                                 s->u.match.subject->prov_local,
+                                 s->u.match.subject->prov_arena);
                     if (arm->guard)
                         check_condition(c, arm->guard, "'match' guard");
                     for (int j = 0; j < arm->nbody; j++) check_stmt(c, arm->body[j]);
@@ -2759,7 +2860,7 @@ static void check_consts(Ctx *c) {
 /* ------------------------------------------------------------------ */
 
 static void semantic_impl(Program *prog, const char *filename, int require_main,
-                          int kernel_mode) {
+                          int kernel_mode, int no_exit) {
     Ctx c;
     memset(&c, 0, sizeof(c));
     c.prog = prog;
@@ -2948,21 +3049,33 @@ static void semantic_impl(Program *prog, const char *filename, int require_main,
     }
     fennec_error_collect = 0;
     if (fennec_error_count) {
-        fprintf(stderr, "fennec: %d semantic error(s) in %s\n",
-                fennec_error_count, filename);
-        exit(1);
+        if (!fennec_error_silent)
+            fprintf(stderr, "fennec: %d semantic error(s) in %s\n",
+                    fennec_error_count, filename);
+        if (!no_exit) exit(1);
     }
 }
 
 void fennec_semantic(Program *prog, const char *filename) {
-    semantic_impl(prog, filename, 1, 0);
+    semantic_impl(prog, filename, 1, 0, 0);
 }
 
 void fennec_semantic_lib(Program *prog, const char *filename) {
-    semantic_impl(prog, filename, 0, 0);
+    semantic_impl(prog, filename, 0, 0, 0);
 }
 
 void fennec_semantic_kernel_lib(Program *prog, const char *filename) {
-    semantic_impl(prog, filename, 0, 1);
+    semantic_impl(prog, filename, 0, 1, 0);
+}
+
+int fennec_semantic_probe(Program *prog, const char *filename) {
+    int saved_collect = fennec_error_collect;
+    int saved_count = fennec_error_count;
+    fennec_error_count = 0;
+    semantic_impl(prog, filename, 1, 0, 1);
+    int errors = fennec_error_count;
+    fennec_error_count = saved_count;
+    fennec_error_collect = saved_collect;
+    return errors;
 }
 

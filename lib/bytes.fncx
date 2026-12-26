@@ -1,0 +1,142 @@
+// Allocation-free byte-slice helpers. Kernel/freestanding friendly.
+
+enum BytesError |>
+    TooShort
+    NoSpace
+<|
+
+func bytes_equal(slice<u8> a, slice<u8> b) -> bool |>
+    let n: i32 = len(a)
+    if n != len(b) |> return false <|
+    let diff: i32 = 0
+    let i: i32 = 0
+    while i < n |>
+        diff = diff | ((a[i] as i32) ^ (b[i] as i32))
+        i = i + 1
+    <|
+    return diff == 0
+<|
+
+func bytes_compare(slice<u8> a, slice<u8> b) -> i32 |>
+    let na: i32 = len(a)
+    let nb: i32 = len(b)
+    let n: i32 = na
+    if nb < n |> n = nb <|
+    let i: i32 = 0
+    while i < n |>
+        if a[i] < b[i] |> return -1 <|
+        if a[i] > b[i] |> return 1 <|
+        i = i + 1
+    <|
+    if na < nb |> return -1 <|
+    if na > nb |> return 1 <|
+    return 0
+<|
+
+func bytes_find(slice<u8> hay, slice<u8> needle, i32 from) -> i32 |>
+    let hn: i32 = len(hay)
+    let nn: i32 = len(needle)
+    if from < 0 |> from = 0 <|
+    if nn == 0 |>
+        if from > hn |> return -1 <|
+        return from
+    <|
+    if nn > hn || from > hn - nn |> return -1 <|
+    let i: i32 = from
+    while i <= hn - nn |>
+        let j: i32 = 0
+        let hit: bool = true
+        while j < nn |>
+            if hay[i + j] != needle[j] |>
+                hit = false
+                j = nn
+            <| else |>
+                j = j + 1
+            <|
+        <|
+        if hit |> return i <|
+        i = i + 1
+    <|
+    return -1
+<|
+
+func bytes_fill(slice<u8> out, u8 value) -> i32 |>
+    let n: i32 = len(out)
+    let i: i32 = 0
+    while i < n |>
+        out[i] = value
+        i = i + 1
+    <|
+    return n
+<|
+
+func bytes_copy(slice<u8> out, slice<u8> src) -> Result<i32, BytesError> |>
+    let n: i32 = len(src)
+    if len(out) < n |> return Err(BytesError.NoSpace) <|
+    let i: i32 = 0
+    while i < n |>
+        out[i] = src[i]
+        i = i + 1
+    <|
+    return Ok(n)
+<|
+
+func bytes_u16_be(slice<u8> data, i32 off) -> Result<u16, BytesError> |>
+    if off < 0 || off > len(data) - 2 |> return Err(BytesError.TooShort) <|
+    return Ok((((data[off] as i32) << 8) | (data[off + 1] as i32)) as u16)
+<|
+
+func bytes_u16_le(slice<u8> data, i32 off) -> Result<u16, BytesError> |>
+    if off < 0 || off > len(data) - 2 |> return Err(BytesError.TooShort) <|
+    return Ok((((data[off + 1] as i32) << 8) | (data[off] as i32)) as u16)
+<|
+
+func bytes_u32_be(slice<u8> data, i32 off) -> Result<u32, BytesError> |>
+    if off < 0 || off > len(data) - 4 |> return Err(BytesError.TooShort) <|
+    let v: i32 = ((data[off] as i32) << 24) | ((data[off + 1] as i32) << 16) |
+                 ((data[off + 2] as i32) << 8) | (data[off + 3] as i32)
+    return Ok(v as u32)
+<|
+
+func bytes_u32_le(slice<u8> data, i32 off) -> Result<u32, BytesError> |>
+    if off < 0 || off > len(data) - 4 |> return Err(BytesError.TooShort) <|
+    let v: i32 = ((data[off + 3] as i32) << 24) | ((data[off + 2] as i32) << 16) |
+                 ((data[off + 1] as i32) << 8) | (data[off] as i32)
+    return Ok(v as u32)
+<|
+
+func bytes_put_u16_be(slice<u8> out, i32 off, u16 value) -> Result<i32, BytesError> |>
+    if off < 0 || off > len(out) - 2 |> return Err(BytesError.NoSpace) <|
+    let v: i32 = value as i32
+    out[off] = ((v >> 8) & 255) as u8
+    out[off + 1] = (v & 255) as u8
+    return Ok(off + 2)
+<|
+
+func bytes_put_u16_le(slice<u8> out, i32 off, u16 value) -> Result<i32, BytesError> |>
+    if off < 0 || off > len(out) - 2 |> return Err(BytesError.NoSpace) <|
+    let v: i32 = value as i32
+    out[off] = (v & 255) as u8
+    out[off + 1] = ((v >> 8) & 255) as u8
+    return Ok(off + 2)
+<|
+
+func bytes_put_u32_be(slice<u8> out, i32 off, u32 value) -> Result<i32, BytesError> |>
+    if off < 0 || off > len(out) - 4 |> return Err(BytesError.NoSpace) <|
+    let v: i32 = value as i32
+    out[off] = ((v >> 24) & 255) as u8
+    out[off + 1] = ((v >> 16) & 255) as u8
+    out[off + 2] = ((v >> 8) & 255) as u8
+    out[off + 3] = (v & 255) as u8
+    return Ok(off + 4)
+<|
+
+func bytes_put_u32_le(slice<u8> out, i32 off, u32 value) -> Result<i32, BytesError> |>
+    if off < 0 || off > len(out) - 4 |> return Err(BytesError.NoSpace) <|
+    let v: i32 = value as i32
+    out[off] = (v & 255) as u8
+    out[off + 1] = ((v >> 8) & 255) as u8
+    out[off + 2] = ((v >> 16) & 255) as u8
+    out[off + 3] = ((v >> 24) & 255) as u8
+    return Ok(off + 4)
+<|

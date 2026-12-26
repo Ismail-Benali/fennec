@@ -42,6 +42,7 @@ char *xstrdup(const char *s) {
 
 int fennec_error_collect = 0;
 int fennec_error_count = 0;
+int fennec_error_silent = 0;
 jmp_buf fennec_error_jmp;
 
 typedef struct {
@@ -113,14 +114,16 @@ static void diag_print_excerpt(const char *filename, int line, int col) {
 }
 
 void fennec_error(int line, int col, const char *filename, const char *fmt, ...) {
-    fflush(stdout);
-    fprintf(stderr, "%s:%d:%d: error: ", filename, line, col);
-    va_list ap;
-    va_start(ap, fmt);
-    vfprintf(stderr, fmt, ap);
-    va_end(ap);
-    fputc('\n', stderr);
-    diag_print_excerpt(filename, line, col);
+    if (!fennec_error_silent) {
+        fflush(stdout);
+        fprintf(stderr, "%s:%d:%d: error: ", filename, line, col);
+        va_list ap;
+        va_start(ap, fmt);
+        vfprintf(stderr, fmt, ap);
+        va_end(ap);
+        fputc('\n', stderr);
+        diag_print_excerpt(filename, line, col);
+    }
     if (fennec_error_collect) {
         fennec_error_count++;
         longjmp(fennec_error_jmp, 1);
@@ -430,9 +433,10 @@ static void usage(const char *argv0) {
     fprintf(stderr,
             "Fennec compiler\n"
             "usage: %s <input.fnc> [more.fnc ...] [-o output.c]\n"
-            "       %s lib <input.fnc> [more.fnc ...] [-o libfoo.a] [--freestanding] [--kernel]\n"
+            "       %s lib <input.fnc> [more.fnc ...] [-o libfoo.a] [--freestanding] "
+            "[--kernel] [--target <cortex-m3|riscv32>]\n"
             "       %s cross <input.fnc> --target <cortex-m3|riscv32> [-o out.elf] [--cc compiler]\n"
-            "       %s build [fennec.toml]\n"
+            "       %s build [fennec.toml] [--target <cortex-m3|riscv32>]\n"
             "       %s check <input.fnc> [more.fnc ...] [--target <cortex-m3|riscv32>]\n"
             "       %s ffi <input.fnc> [more.fnc ...] [--strict]\n"
             "       %s run [--cc compiler] <input.fnc> [args...]\n"
@@ -591,8 +595,51 @@ static int cmd_test(int argc, char **argv) {
     return failed ? 1 : 0;
 }
 
+typedef struct {
+    const char *name;
+    const char *cc;
+    const char *archflags;
+} CrossTarget;
+
+static const CrossTarget cross_targets[] = {
+    { "cortex-m3", "arm-none-eabi-gcc", "-mthumb -mcpu=cortex-m3" },
+    { "riscv32", "riscv64-unknown-elf-gcc", "-march=rv32i -mabi=ilp32" },
+    { NULL, NULL, NULL }
+};
+
+static const CrossTarget *find_cross_target(const char *name) {
+    for (int i = 0; cross_targets[i].name; i++)
+        if (!strcmp(cross_targets[i].name, name)) return &cross_targets[i];
+    return NULL;
+}
+
+static int select_asm_target(const char *name) {
+    if (!find_cross_target(name)) {
+        fprintf(stderr, "fennec: unknown target '%s' (available: cortex-m3, riscv32)\n",
+                name);
+        return 0;
+    }
+    fennec_set_asm_target(name);
+    return 1;
+}
+
 static int cmd_build(int argc, char **argv) {
-    const char *toml = (argc >= 3) ? argv[2] : "fennec.toml";
+    const char *toml = "fennec.toml";
+    const char *target_opt = NULL;
+    for (int i = 2; i < argc; i++) {
+        if (!strcmp(argv[i], "--target")) {
+            if (i + 1 >= argc) {
+                fprintf(stderr, "fennec: --target needs a target name\n");
+                return 2;
+            }
+            target_opt = argv[++i];
+        } else if (argv[i][0] == '-') {
+            fprintf(stderr, "fennec: unknown option '%s'\n", argv[i]);
+            return 2;
+        } else {
+            toml = argv[i];
+        }
+    }
     char *text = read_file(toml);
 
     char **rel = NULL;
@@ -609,6 +656,10 @@ static int cmd_build(int argc, char **argv) {
     char *out_rel = toml_output(text);
     char *output = out_rel ? join_path(base, out_rel) : default_output(inputs[0]);
 
+    char *toml_target = toml_string_key(text, "target");
+    const char *target = target_opt ? target_opt : toml_target;
+    if (target && !select_asm_target(target)) return 2;
+
     Program *prog = compile_inputs(inputs, n);
     fennec_semantic(prog, inputs[0]);
     int fs = toml_bool_key(text, "freestanding");
@@ -619,7 +670,6 @@ static int cmd_build(int argc, char **argv) {
     fennec_generate_opts(prog, output, inputs[0], gopts);
 
     char *ccname = toml_string_key(text, "cc");
-    char *target = toml_string_key(text, "target");
     char *exe_rel = toml_string_key(text, "exe");
     char *cflags = toml_string_key(text, "cflags");
     char *ldflags = toml_string_key(text, "ldflags");
@@ -680,6 +730,7 @@ static int cmd_lib(int argc, char **argv) {
     const char *output = NULL;
     const char *ccname = NULL;
     const char *arname = NULL;
+    const char *targetname = NULL;
     int freestanding = 0;
     int kernel = 0;
 
@@ -707,6 +758,12 @@ static int cmd_lib(int argc, char **argv) {
                 return 2;
             }
             arname = argv[++i];
+        } else if (!strcmp(argv[i], "--target")) {
+            if (i + 1 >= argc) {
+                fprintf(stderr, "fennec: --target needs a target name\n");
+                return 2;
+            }
+            targetname = argv[++i];
         } else if (argv[i][0] == '-') {
             fprintf(stderr, "fennec: unknown option '%s'\n", argv[i]);
             return 2;
@@ -732,6 +789,8 @@ static int cmd_lib(int argc, char **argv) {
     char *cpath = with_ext(lib, ".c");
     char *hpath = with_ext(lib, ".h");
     char *opath = with_ext(lib, ".o");
+
+    if (targetname && !select_asm_target(targetname)) return 2;
 
     Program *prog = compile_inputs(inputs, ninput);
     for (int i = 0; i < prog->nfuncs; i++) {
@@ -784,18 +843,6 @@ static int cmd_lib(int argc, char **argv) {
     printf("fennec: built %s (%s)\n", lib, hpath);
     return 0;
 }
-
-typedef struct {
-    const char *name;
-    const char *cc;
-    const char *archflags;
-} CrossTarget;
-
-static const CrossTarget cross_targets[] = {
-    { "cortex-m3", "arm-none-eabi-gcc", "-mthumb -mcpu=cortex-m3" },
-    { "riscv32", "riscv64-unknown-elf-gcc", "-march=rv32i -mabi=ilp32" },
-    { NULL, NULL, NULL }
-};
 
 static int cmd_cross(int argc, char **argv) {
     char **inputs = (char **)xmalloc(sizeof(char *) * (size_t)argc);

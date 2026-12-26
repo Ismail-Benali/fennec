@@ -13,19 +13,45 @@ static void emit_defers(CG *g) {
 /* Statement generation                                                */
 /* ------------------------------------------------------------------ */
 
-static void emit_result_bind(CG *g, const char *indent, const char *acc,
-                             Type *pt, const char *name, const char *mtmp) {
-    if (pt->kind == TY_ARRAY) {
-        g->rt_memcpy = 1;
-        char *et = ctype(pt->elem);
-        fprintf(g->out, "%s%s %s[%d];\n", indent, et, name, pt->len);
-        fprintf(g->out, "%smemcpy(%s, %s.%s, sizeof %s);\n",
-                indent, name, mtmp, acc, name);
-    } else {
-        fprintf(g->out, "%s__typeof__(%s.%s) %s = %s.%s;\n",
-                indent, mtmp, acc, name, mtmp, acc);
+static void emit_pattern_bind(CG *g, const char *indent, const char *src,
+                              Pattern *pat) {
+    if (!pat || pat->kind == PAT_WILD) return;
+    if (pat->kind == PAT_IDENT) {
+        Type *t = pat->type;
+        if (t && t->kind == TY_ARRAY) {
+            g->rt_memcpy = 1;
+            char *et = ctype(t->elem);
+            fprintf(g->out, "%s%s %s[%d];\n", indent, et, pat->name, t->len);
+            fprintf(g->out, "%smemcpy(%s, %s, sizeof %s);\n",
+                    indent, pat->name, src, pat->name);
+        } else {
+            fprintf(g->out, "%s__typeof__(%s) %s = %s;\n",
+                    indent, src, pat->name, src);
+        }
+        fprintf(g->out, "%s(void)%s;\n", indent, pat->name);
+        return;
     }
-    fprintf(g->out, "%s(void)%s;\n", indent, name);
+    if (pat->kind == PAT_STRUCT) {
+        for (int i = 0; i < pat->nfields; i++) {
+            char *child = fmt("(%s).%s", src, pat->fields[i].name);
+            emit_pattern_bind(g, indent, child, pat->fields[i].pattern);
+        }
+        return;
+    }
+    if (pat->kind == PAT_ARRAY) {
+        for (int i = 0; i < pat->nelems; i++) {
+            char *child = fmt("(%s)[%d]", src, i);
+            emit_pattern_bind(g, indent, child, pat->elems[i]);
+        }
+    }
+}
+
+static void emit_result_bind(CG *g, const char *indent, const char *acc,
+                             Type *pt, Pattern *pat, const char *mtmp) {
+    (void)pt;
+    if (!pat) return;
+    char *src = fmt("%s.%s", mtmp, acc);
+    emit_pattern_bind(g, indent, src, pat);
 }
 
 static const char *print_arg_cast(const char *fmt, int target) {
@@ -77,6 +103,32 @@ static void gen_stmt(CG *g, Stmt *s) {
     switch (s->kind) {
         case ST_LET: {
             Type *t = s->u.let.decl;
+            Pattern *pat = s->u.let.pattern;
+            int ident_pat = !pat || pat->kind == PAT_IDENT;
+            if (!ident_pat) {
+                if (pat->kind == PAT_WILD) {
+                    char *init = gen_expr(g, s->u.let.init);
+                    fprintf(g->out, "    (void)(%s);\n", init);
+                    break;
+                }
+                int id = g->label++;
+                char *tmp = fmt("__fennec_pat_%d", id);
+                if (t->kind == TY_ARRAY) {
+                    g->rt_memcpy = 1;
+                    char *init = gen_expr(g, s->u.let.init);
+                    char *et = ctype(t->elem);
+                    fprintf(g->out, "    %s %s[%d];\n", et, tmp, t->len);
+                    fprintf(g->out, "    memcpy(%s, %s, sizeof %s);\n",
+                            tmp, init, tmp);
+                } else {
+                    char *ct = ctype(t);
+                    char *init = gen_expr(g, s->u.let.init);
+                    fprintf(g->out, "    %s %s = %s;\n", ct, tmp, init);
+                }
+                fprintf(g->out, "    (void)%s;\n", tmp);
+                emit_pattern_bind(g, "    ", tmp, pat);
+                break;
+            }
             if (t->kind == TY_ARRAY) {
                 char *et = ctype(t->elem);
                 if (s->u.let.init->kind == EX_ARRAY_LIT) {

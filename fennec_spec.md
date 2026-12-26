@@ -167,6 +167,38 @@ and may be read and assigned anywhere in the program (including imported
 modules). Assigning to a `const` is a compile-time error. A global follows the
 same naming rules as a constant and shares the same namespace.
 
+### 4.3 Pattern bindings
+
+`let` accepts a binding pattern instead of a single name:
+
+```
+let Point { x, y } = p;                    // shorthand fields
+let Point { x: px, y: _ } = p;             // rename, discard with _
+let Line { a: Point { x, y: _ }, b } = l;  // nested struct pattern
+let [lo, hi]: array<int, 2> = pair;        // array pattern + type
+let _ = side_effect();                     // evaluate and discard
+```
+
+A binding pattern is `_`, an identifier, `StructName { field, field: pattern,
+... }`, or `[pattern, ...]`. A struct field without `:` binds the field name;
+`field: _` ignores that field. `_` cannot be used as a shorthand field name.
+An array pattern must match the array length exactly and requires a type
+annotation on the `let`. Nested patterns are allowed in struct fields and array
+elements. Fields may be empty (`Point {}`) to ignore every field.
+
+Each bound name receives a copy of the matching field/element value; a bound
+slice still carries the slice's tracked provenance. All names enter scope at
+once. Duplicate binding names, duplicate fields, unknown fields, a struct pattern
+for a different struct type, an array pattern for a non-array or wrong length,
+and any attempt to bind a reference are compile errors. A pattern binding
+copies values and cannot observe later changes to the source aggregate.
+Patterns apply to struct and array values only in `let`; they do not imply
+enum or literal matching.
+
+The same binding patterns can appear as the `Result` payload in `if let`,
+`while let` and `Ok(...)`/`Err(...)` match arms; for example
+`if let Ok(Point { x, y: _ }) = next() |> ... <|`.
+
 ## 5. Functions
 
 ```
@@ -285,8 +317,10 @@ if let Ok(v) = expression |>
 <|
 ```
 
-The value must be a `Result`; `Ok(v)` binds the success payload, `Err(e)` binds
-the error. `Ok(_)` ignores the payload. The binding is scoped to the `if` body.
+The value must be a `Result`; `Ok(pattern)` binds the success payload,
+`Err(pattern)` binds the error. `_` ignores the payload. The pattern may be a
+nested struct or array binding pattern as described in section 4.3. The binding
+is scoped to the `if` body.
 
 ### 6.5 while
 
@@ -297,7 +331,8 @@ while condition |>
 ```
 
 `while let` tests and binds a `Result` on every iteration, stopping when the
-pattern no longer matches:
+pattern no longer matches. The payload pattern follows section 4.3 (including
+nested struct/array patterns):
 
 ```
 while let Ok(v) = next() |>
@@ -351,8 +386,9 @@ match subject |>
 
 `subject` must be an integer, enum or `Result`. For integers/enums, patterns are
 integer literals, `true` / `false`, `Enum.Item`, or the wildcard `_`. For a
-`Result`, patterns are `Ok(v)` / `Err(e)` (bind the payload), `Ok()` / `Ok(_)`
-(ignore it), or `_`. An arm may add `if guard`; the guard is evaluated only when
+`Result`, patterns are `Ok(pattern)` / `Err(pattern)` (bind the payload), or
+`_`. The `pattern` may be a nested struct or array binding pattern as described
+in section 4.3, or `_` to ignore the payload. An arm may add `if guard`; the guard is evaluated only when
 the pattern matches and may use the bound payload. Multiple guarded `_` arms are
 allowed; at most one unguarded `_` is allowed. A `match` must be exhaustive:
 it needs an unguarded `_`, both unguarded `Ok` and `Err` arms for a `Result`,
@@ -792,7 +828,10 @@ headers and helpers the component actually uses. Allocation, files, strings,
 formatted output and math are emitted only when referenced, so an
 allocation-free component has no libc dependency even without `--freestanding`;
 `--freestanding` also removes the libc prelude. Minimal library builds emit no
-program entry point.
+program entry point. `fennec lib ... --target <cortex-m3|riscv32>` applies the
+selected inline-asm constraint allowlist while still emitting the same C and
+archive format. In a `fennec.toml`, the optional `target` key applies the same
+check to `fennec build`; the command-line `--target` overrides it.
 
 ### 12.1 Kernel profile
 
@@ -846,8 +885,11 @@ translation unit and runs the resulting image under QEMU.
 `secure_ota.fncx` (ISO-TP, COBS/SLIP framing, streaming updater, Ed25519 OTA
 policy verification and OtaAB/OtaBoot helpers) and runs its own BSP/QEMU image
 covering signed classic-CAN and CAN FD transfers, rollback and power-loss cuts.
-Both projects are integration evidence on QEMU, not language or target
-correctness guarantees beyond the tested paths.
+`examples/cortex_m_cmake/` is a CMake project that generates the gateway and
+updater kernel libraries as custom build steps, links them with the external
+BSP under Cortex-M3, and runs a UART Modbus/OTA exchange against a simulated
+peer in QEMU. All three projects are integration evidence on QEMU, not language
+or target correctness guarantees beyond the tested paths.
 
 ## 13. Cross-compilation targets
 
@@ -874,7 +916,11 @@ Defined targets:
   0x100000 (QEMU `virt`, `-bios none`).
 
 `fennec cross` applies the selected target's inline-asm constraint allowlist
-during semantic checking, as described in section 6.14.
+during semantic checking, as described in section 6.14. The same allowlist is
+available without cross-compiling through `fennec check --target`,
+`fennec lib --target`, `fennec build --target` and the optional `target` key
+in `fennec.toml`; those commands do not select a target C compiler by
+themselves.
 
 `--cc <compiler>` overrides the compiler selected for the target. Atomic
 builtins are emitted as GNU `__atomic_*` operations and require the target
@@ -906,7 +952,7 @@ statement   = let | print | if | while | for | return | defer | match
             | switch | break | continue | unsafe | arena | expr_stmt ;
 unsafe      = "unsafe" block ;
 arena       = "arena" block ;
-let         = "let" IDENT [ ":" type ] "=" expr [ ";" ] ;
+let         = "let" binding_pattern [ ":" type ] "=" expr [ ";" ] ;
 print       = "print" "(" expr { "," expr } ")" [ ";" ] ;
 if          = "if" ( "let" rpattern "=" expr | expr ) block
               [ "else" ( if | block ) ] ;
@@ -918,9 +964,13 @@ match       = "match" expr "|>" { arm } "<|" ;
 switch      = "switch" expr "|>" { case } "<|" ;
 case        = ( "case" expr | "else" ) block [ ";" ] ;
 arm         = pattern [ "if" expr ] "=>" ( statement | block ) [ ";" ] ;
-rpattern    = ( "Ok" | "Err" ) [ "(" ( IDENT | "_" ) ")" ] ;
-pattern     = "_" | "true" | "false" | [ "-" ] INT | IDENT "." IDENT
-            | rpattern ;
+rpattern    = ( "Ok" | "Err" ) [ "(" binding_pattern ")" ] ;
+binding_pattern = "_" | IDENT
+                | IDENT "{" [ field_pattern { "," field_pattern } [ "," ] ] "}"
+                | "[" binding_pattern { "," binding_pattern } [ "," ] "]" ;
+field_pattern = IDENT [ ":" binding_pattern ] ;
+pattern     = "_" | "true" | "false" | [ "-" ] INT [ ".." [ "=" ] INT ]
+            | IDENT "." IDENT | rpattern ;
 expr_stmt   = expr [ ";" ] ;
 
 expr        = assign ;

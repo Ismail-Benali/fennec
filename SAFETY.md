@@ -51,9 +51,14 @@ and no modules built on them:
 - The compiler rejects returning or assigning a slice whose elements live in a
   local array, returning or assigning a string allocated inside a finished or
   enclosing `arena` block, and passing a locally backed slice to an `extern`
-  function. Provenance follows `if let`, `while let`, `match` bindings and
-  `for` loop variables; safe parameter slices may be returned and are tracked
-  as caller-owned.
+  function. Provenance follows ordinary `let`, destructuring patterns,
+  `if let`, `while let`, `match` bindings and `for` loop variables; safe
+  parameter slices may be returned and are tracked as caller-owned.
+- Struct and array destructuring is checked statically: fields exist and belong
+  to the matched struct, array pattern length matches the array type, duplicate
+  binding names and duplicate fields are rejected, reference bindings are
+  rejected, and every bound value is converted or copied according to its
+  checked field/element type. `_` creates no binding.
 - `match` must be exhaustive: a `_` arm, both `Ok`/`Err` arms for `Result`, or
   every item for an enum. Guarded arms do not count as otherwise exhaustive.
 - Array, slice and string indexing and slicing are checked against the
@@ -180,7 +185,9 @@ numeric `%N` template references are smaller than the operand count (`%%` is a
 literal percent). C escape sequences in the template are decoded before the
 numeric `%N` scan and decoded NUL bytes are rejected; constraints and clobber
 lists must not contain backslash escapes. When a target is known through
-`fennec check --target <name>` or `fennec cross --target <name>`, constraint
+`fennec check --target <name>`, `fennec lib --target <name>`, `fennec build
+--target <name>` (or a `target` key in `fennec.toml`) or `fennec cross --target
+<name>`, constraint
 letters are limited to a documented subset: generic `r m o g X i n s p` and
 matching operand digits; `cortex-m3` adds `l h b k I J K L M G j`; `riscv32`
 adds `I J K L A R S Q`. Without a target only the structural checks apply. The
@@ -645,14 +652,16 @@ contract.
   `tests/ota_ed25519`, `tests/modbus_ascii`, `tests/crc`,
   `tests/runtime_safety`, `tests/arch_arm`, `tests/arch_rv32`,
   `tests/asm_external`, `tests/minimal`, `tests/kernel`,
-  `tests/kernel_negative`) and add tests for every new parser or boundary.
+  `tests/kernel_negative`, `tests/bytes`, `tests/compiler_fuzz`) and add tests
+  for every new parser or boundary.
   Build and run the external `examples/cortex_m_app/` and
-  `examples/cortex_m_ota/` Makefile projects as reference integrations: both
-  supply their own startup, linker and BSP and run generated kernel libraries
-  under QEMU; `cortex_m_app` includes two generated headers in one translation
-  unit, while `cortex_m_ota` exercises signed OTA over ISO-TP and boot
-  rollback. For `.S` files, also review the assembly source and target ABI by
-  hand.
+  `examples/cortex_m_ota/` Makefile projects as reference integrations, and
+  the `examples/cortex_m_cmake/` CMake project: all supply their own startup,
+  linker and BSP and run generated kernel libraries under QEMU; `cortex_m_app`
+  includes two generated headers in one translation unit, `cortex_m_ota`
+  exercises signed OTA over ISO-TP and boot rollback, and `cortex_m_cmake`
+  drives Modbus/OTA UART traffic against a simulated peer. For `.S` files, also
+  review the assembly source and target ABI by hand.
 7. For bare-metal builds, verify `-nostdlib` and the link map: unresolved
    symbols should be only intended `extern` functions, target support and
    compiler runtime (`libgcc`). Check stack usage, interrupt safety and that
@@ -679,11 +688,12 @@ contract.
   verified compiler.
 - `asm` currently supports at most two outputs and four inputs. Operand,
   constraint and clobber syntax is validated, template C escapes are decoded
-  for `%N` checks, and `fennec check --target` / `fennec cross` apply bounded
-  `cortex-m3`/`riscv32` constraint allowlists; template instruction syntax,
-  modifiers, memory effects and clobber correctness are not validated by
-  Fennec. Atomic operations require target/compiler support, and the `riscv32`
-  target is compiled with `-march=rv32i` (no A extension) by default.
+  for `%N` checks, and `fennec check --target` / `fennec lib --target` /
+  `fennec build --target` / `fennec cross` apply bounded `cortex-m3`/`riscv32`
+  constraint allowlists; template instruction syntax, modifiers, memory effects
+  and clobber correctness are not validated by Fennec. Atomic operations
+  require target/compiler support, and the `riscv32` target is compiled with
+  `-march=rv32i` (no A extension) by default.
 - `section`/`interrupt` attributes are passed to the C compiler; interrupt ABI,
   vector tables and linker placement are not validated by Fennec.
 - No thread safety, signal safety or sandboxing is provided beyond the
@@ -696,3 +706,10 @@ contract.
 - `c-quality`, strict host compilation and hosted ASan/UBSan runs exercise
   generated C with the host toolchain; they do not replace target compilation,
   target execution, hardware timing or formal verification.
+- The compiler fuzz/property harness samples generated and mutated inputs; it
+  increases confidence in lexer/parser/semantic robustness but is not a proof
+  of absence of compiler bugs. ASan/UBSan coverage depends on the CI Linux
+  toolchain.
+- The CMake Cortex-M3 example uses a simulated UART peer and a reference BSP;
+  it verifies C host <-> generated library integration under QEMU, not a real
+  board, UART peripheral, clock setup or production application.

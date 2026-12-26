@@ -36,3 +36,4 @@ a.out
 Thumbs.db
 /.vscode/
 /.idea/
+/examples/cortex_m_cmake/build/

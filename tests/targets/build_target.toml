@@ -1,0 +1,5 @@
+sources = ["build_target.fnc"]
+cc = "gcc"
+target = "cortex-m3"
+output = "build_target.c"
+exe = "build_target.exe"
